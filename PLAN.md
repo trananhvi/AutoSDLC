@@ -20,7 +20,7 @@ We're building a working equivalent in order to **observe how the agents actuall
 | Intake unit | Epic — BA decomposes it into stories |
 | Story execution | Sequential, one PR per story |
 | Trigger | Drag epic to `Ready for AI` column AND label `autosdlc` |
-| Runtime | Persistent local daemon (`pnpm dev`) |
+| Runtime | Persistent local daemon (`npm run dev`) |
 
 **On autonomy:** full autonomy is the default, but gates are built as *configurable policy* rather than removed — so you can flip one on the moment you observe an agent doing something you don't like. Two hard stops are non-negotiable: agents never push to `main`, and a PR never auto-merges with failing tests.
 
@@ -124,7 +124,7 @@ Four ideas carry the design:
 
 ## How a run is triggered
 
-`pnpm dev` starts the poller, the HTTP/SSE API, and the dashboard in a single local process, and keeps running until you stop it.
+`npm run dev` starts the poller, the HTTP/SSE API, and the dashboard in a single local process, and keeps running until you stop it.
 
 **The gesture, start to finish:**
 
@@ -148,8 +148,8 @@ JQL: project = AUTO AND issuetype = Epic
 
 | Entry point | Use |
 |---|---|
-| `pnpm run:epic AUTO-1` | Development and debugging — bypasses the poller |
-| `pnpm run:story AUTO-2` | Re-run one story without re-running the epic |
+| `npm run cli -- epic AUTO-1` | Development and debugging — bypasses the poller |
+| `npm run cli -- story AUTO-2` | Re-run one story without re-running the epic |
 | `POST /api/epics/:key/run` | What a future dashboard "Run" button calls |
 
 ---
@@ -159,7 +159,7 @@ JQL: project = AUTO AND issuetype = Epic
 ```
 c:\Claude\AutoSDLC\
   PLAN.md
-  package.json                 # pnpm workspace root
+  package.json                 # npm workspaces root
   packages/
     core/          src/{types,events,store,config,governor,logger}.ts
     connectors/    src/jira/{client,adf,poller,transitions,issues}.ts
@@ -181,7 +181,7 @@ c:\Claude\AutoSDLC\
 
 ---
 
-## Data model (`packages/core`, SQLite via better-sqlite3)
+## Data model (`packages/core`, SQLite via built-in `node:sqlite`)
 
 ```ts
 Run     { id, kind: 'epic'|'story', parentRunId?, issueKey, title,
@@ -303,7 +303,7 @@ This is the section that changes most under `claude -p`. Plan usage is a rolling
 
 **`packages/core/src/governor.ts`:**
 
-- **Serialize everything.** Exactly one `claude -p` subprocess at a time, globally. Sequential story execution already implies this; the governor enforces it as an invariant so a stray manual `pnpm run:story` can't run concurrently with the daemon.
+- **Serialize everything.** Exactly one `claude -p` subprocess at a time, globally. Sequential story execution already implies this; the governor enforces it as an invariant so a stray manual `npm run run:story` can't run concurrently with the daemon.
 - **Rate-limit backpressure.** `system/api_retry` with `error: "rate_limit"` → emit `rate_limit.wait`, show it in the dashboard with the retry delay, and let the CLI's own backoff do the waiting. On repeated rate-limit retries within a step, pause epic dispatch entirely and surface "waiting for window reset" rather than burning retries.
 - **Hard-fail on auth errors.** `error: "authentication_failed"` or `billing_error` → abort immediately and escalate. These mean the login isn't what you think it is, and retrying makes it worse.
 - **Step budgets in turns and wall-clock, not dollars.** `--max-turns` per role, plus a per-step timeout. `estCostUsd` from the `result` message is recorded for *relative* comparison between agents and models — it's a client-side estimate and does not correspond to a bill under a subscription.
@@ -335,16 +335,29 @@ Wrap it behind a `TicketSource` interface so a fake in-memory implementation dri
 
 ## Milestones
 
-### M0 — Foundations & auth
-`claude logout` / `claude login` with Max credentials only; verify with a bare-bones `claude -p "say hi" --output-format json` that the result carries a session and no auth error. Scaffold the pnpm workspace. `core`: config loader, SQLite schema + migrations, `EventBus` writing to JSONL and SQLite, logger. Seed `demo-app/` as its own git repo: a small Express + TypeScript REST API (expense tracker) with Vitest, passing tests, `README.md`, `CONVENTIONS.md`. Push to a private GitHub repo so PRs are real.
-**Done when:** `pnpm dev` starts an empty orchestrator, `pnpm test` is green in `demo-app`, and a manual `claude -p` runs on subscription auth with `ANTHROPIC_API_KEY` unset.
+### M0 — Foundations & auth ✅ **DONE**
+Auth verified, npm workspace scaffolded, `core` (config, store, event bus, logger) and a minimal orchestrator daemon built, `demo-app` seeded as its own git repo. Both repos have an initial commit.
+
+**Three deviations from the original plan, all deliberate:**
+
+| Planned | Built | Why |
+|---|---|---|
+| pnpm workspace | **npm workspaces** | corepack can't write to `C:\Program Files\nodejs` without elevation, and nothing here needs pnpm specifically |
+| `better-sqlite3` | **built-in `node:sqlite`** | stable in Node 24; removes a native toolchain requirement on Windows entirely |
+| `npm run <task>` per task | **one `cli` entrypoint** | `npm run cli -- epic AUTO-1` beats `npm run run:epic -- AUTO-1` |
+
+Also added `.gitattributes` (`* text=auto eol=lf`) to both repos — without it, Windows CRLF conversion turns every agent-authored file into a whole-file diff and code review becomes useless.
+
+**Verified:** `claude -p` returns `AUTH_OK` on subscription auth with `ANTHROPIC_API_KEY` unset, and the result JSON reports `fast_mode_disabled_reason: "extra_usage_disabled"` — confirming the API-credit fallback is already off. `GET /api/health` reports `anthropicApiKeyPresent: false`. 12 core tests and 11 demo-app tests pass; both typecheck clean.
+
+**Still outstanding:** pushing `demo-app` to a private GitHub repo (needed before M3 can open a real PR).
 
 ### M1 — The runner ⭐
 `packages/runner`: spawn wrapper, NDJSON stream parser covering every message type, session-ID capture, SIGINT abort, exit-code classification, and the `scripts/hook.js` bridge with a `PreToolUse` deny path. Prove it in isolation with a throwaway prompt against `demo-app`.
-**Done when:** `pnpm runner:demo` streams a live agent run into the terminal as typed events, a `PreToolUse` policy denies a `git push origin main`, and Ctrl-C ends the turn cleanly with a resumable session ID.
+**Done when:** `npm run cli -- runner:demo` streams a live agent run into the terminal as typed events, a `PreToolUse` policy denies a `git push origin main`, and Ctrl-C ends the turn cleanly with a resumable session ID.
 
 ### M2 — Jira connector
-Jira client, ADF builder, transition resolver, issue creation with `parent`, poller with cursor and claim-by-transition. `scripts/seed-jira.ts` creates the statuses — including **`Ready for AI`** — and a sample epic. Smoke CLI: `pnpm jira:ping`, `pnpm jira:comment`, `pnpm jira:move`, `pnpm jira:child`.
+Jira client, ADF builder, transition resolver, issue creation with `parent`, poller with cursor and claim-by-transition. `scripts/seed-jira.ts` creates the statuses — including **`Ready for AI`** — and a sample epic. Smoke CLI: `npm run cli -- jira:ping`, `npm run cli -- jira:comment`, `npm run cli -- jira:move`, `npm run cli -- jira:child`.
 **Done when:** you drag a labelled epic into `Ready for AI` and within 30s the daemon logs the match, transitions it to `Decomposing`, and does not re-trigger on the next tick.
 
 ### M3 — First agent, end to end ⭐
@@ -377,12 +390,13 @@ Atlassian Remote MCP Server (`https://mcp.atlassian.com/v1/mcp/authv2`) via `--m
 **Per-milestone smoke tests**
 ```bash
 claude -p "say hi" --output-format json | jq .        # M0 — subscription auth works
-pnpm runner:demo                                      # M1 — stream parsing + hook deny
-pnpm jira:ping && pnpm jira:child AUTO-1 "Test"       # M2 — auth + parent linkage
-pnpm run:story AUTO-2 --agent dev                     # M3 — single agent, single story
-pnpm run:story AUTO-2                                 # M4 — full story pipeline
-pnpm run:epic AUTO-1                                  # M5 — decompose + dispatch
-pnpm dev                                              # M6 — poller + API + dashboard
+npm run cli -- runner:demo                 # M1 — stream parsing + hook deny
+npm run cli -- jira:ping                   # M2 — Jira auth + project reachable
+npm run cli -- jira:child AUTO-1 "Test"    # M2 — epic/story parent linkage
+npm run cli -- story AUTO-2 --agent dev    # M3 — single agent, single story
+npm run cli -- story AUTO-2                # M4 — full story pipeline
+npm run cli -- epic AUTO-1                 # M5 — decompose + dispatch
+npm run dev                                # M6 — poller + API + dashboard
 ```
 
 **Unit / integration tests** (Vitest)
@@ -396,12 +410,12 @@ pnpm dev                                              # M6 — poller + API + da
 - Orchestrator integration tests run against a **fake `TicketSource`** and a **fake runner** that replays a recorded NDJSON fixture — no Jira, no token spend.
 
 **End-to-end demo script** (the acceptance test for the whole build)
-1. `pnpm reset-demo`, then `pnpm dev`
+1. `npm run cli -- reset-demo`, then `npm run dev`
 2. In Jira create an **Epic**: *"Add reporting to the expense API — summaries by category and month, CSV export, and a spending-limit warning"*. Label `autosdlc`, drag to **`Ready for AI`**.
 3. Watch the dashboard: BA decomposes into ~4 stories with dependencies → each story gets AC confirmed, a PR, review findings, a test report → epic lands in `Done`.
 4. Verify in GitHub: one PR per story, branches `auto/AUTO-*`, CI green, `main` never force-pushed.
 5. Verify in Jira: children under the epic, a comment at every stage, status history matching the event log.
-6. `pnpm replay <epicRunId>` reproduces the entire epic in the UI from JSONL alone.
+6. `npm run cli -- replay <epicRunId>` reproduces the entire epic in the UI from JSONL alone.
 
 **Negative tests — the ones that matter for a POC**
 - Epic with contradictory requirements → `openQuestions` populated, epic `Blocked`, no code written.
