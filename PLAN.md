@@ -484,7 +484,30 @@ It also verified behaviour rather than reading it, spinning up the app to exerci
 Add BA-refine, Reviewer, and QA with Zod-validated artifacts and the repair turn. Rework loop with `--resume`, `attempt` counting, `NEEDS_HUMAN` escalation, the full policy denylist, and the governor's serialization and rate-limit backpressure. Crash recovery: on boot, re-read Jira and resume any story in an agent-owned status.
 **Done when:** a one-line story goes from `To Do` to a merged PR with tests, unattended, and a deliberately impossible story lands in `Blocked` instead of looping.
 
-### M5 — Epic decomposition & sequencing
+### M5 — Epic decomposition & sequencing ✅ **DONE** (dispatch untested end-to-end)
+`epic-machine.ts`, `BacklogSchema` with cycle detection, `orderStories` (Kahn, ties broken by ordinal), bulk child creation, sequential dispatch with skip-dependents, and the backlog review window.
+
+**Verified live on ASD-6** ("Spending limits and alerts", deliberately vague): 3 stories in a 0→1→2 chain, 4.7 min, $1.08 on Opus. Decomposition alone; full dispatch not yet run.
+
+**The decomposition is the strongest result the system has produced.** The three `openQuestions` were all genuinely load-bearing:
+
+1. *Is a limit standing, or per-month?* — with the consequence stated: *"reversing it after story 0 merges means rebuilding most of the backlog."* That is the single most expensive decision in the epic, and it asked before writing a line.
+2. *`amountCents` or `limitCents`?* — it found that `CONVENTIONS.md` rule 3 literally mandates `amountCents`, followed the rule, **and** flagged that doing so makes the warning body carry two different `amountCents` meanings.
+3. *Breach-only, or near-limit threshold warnings?* — noting it is cheapest inside story 2 rather than as a follow-up epic.
+
+`outOfScope` caught the silent omission the field exists for: *"Any alert channel other than the inline warning — no email, push, webhook... **despite 'alerts' in the epic title**."* The epic promised alerts; the backlog delivers warnings; it said so rather than quietly narrowing.
+
+The assumptions carried real technical reasoning: lowercase limit categories to match `ExpenseStore.create` (or `Food` never matches `food`); embed usage in `GET /limits` to sidestep an Express route-ordering collision between `/limits/usage` and `/limits/:category`; put the rule in a new pure `src/budget.ts` because conventions forbid business logic in routes.
+
+**Bug found and fixed during the run:** the decomposition worktree is removed in `finally`, which destroyed `backlog.json` — the highest-value artifact of the run. It is now copied to `data/backlogs/<runId>.json` and registered before teardown.
+
+**Design notes:**
+- **Decomposition runs in a detached worktree**, so it leaves no branch behind for a step that only reads.
+- **Cycles are rejected at validation**, not discovered by a dispatcher that runs out of runnable stories. A cycle becomes a repair turn.
+- **A blocked story's dependants are skipped, not attempted** — building on code that does not exist invites an agent to invent the missing half. Independent stories still run.
+- **Story runs are re-parented to the epic run** after they complete, so one JSONL replays the whole feature.
+
+### M5 (original scope, superseded)
 BA-decompose agent and `BacklogSchema`. Bulk-create child stories under the epic. Topological sort on `dependsOn`. Sequential dispatch, each story branching from current `main`. Epic-level step quota. Skip-dependents logic when a story blocks.
 **Done when:** one epic in Jira produces a backlog, then a sequence of merged PRs, unattended — and the Jira epic panel shows the children progressing.
 

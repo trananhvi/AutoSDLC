@@ -38,6 +38,7 @@ import {
   projectStatuses,
 } from '@autosdlc/connectors';
 import { runStory } from '@autosdlc/orchestrator/story-machine.ts';
+import { runEpic } from '@autosdlc/orchestrator/epic-machine.ts';
 
 /** One line per event, so a live run reads as a narrative rather than a dump. */
 function summarize(type: string, payload: Record<string, unknown>): string {
@@ -72,6 +73,14 @@ function summarize(type: string, payload: Record<string, unknown>): string {
       return `PR ${p.prUrl}  tests=${p.testsGreen ? 'green' : 'FAILING'}  review=${p.review}  qa=${p.qa}  commits=${p.commits}  rework=${p.reworkAttempts}`;
     case 'output.invalid':
       return `${p.agent} produced invalid output; asking for a repair`;
+    case 'epic.decomposed':
+      return `${p.stories} stories, order [${p.order}], openQuestions=${p.openQuestions}, outOfScope=${p.outOfScope}`;
+    case 'story.created':
+      return `${p.key} (ordinal ${p.ordinal}) ${p.title}`;
+    case 'story.dispatched':
+      return p.key ? `${p.key} — story ${p.index} of ${p.of}` : `${p.phase} ${p.attempt ?? ''}`;
+    case 'story.skipped':
+      return `${p.key} ${p.reason}`;
     case 'run.failed':
       return `BLOCKED ${p.reason}`;
     case 'jira.transition':
@@ -413,7 +422,63 @@ const COMMANDS: Record<string, Command> = {
       }
     },
   },
-  epic: { summary: 'Decompose and dispatch an epic: epic <KEY>', milestone: 'M5' },
+  epic: {
+    summary: 'Decompose and dispatch an epic: epic <KEY> [--decompose-only]',
+    run: async (args) => {
+      const issueKey = args[0];
+      if (!issueKey) throw new Error('usage: npm run cli -- epic <KEY> [--decompose-only]');
+
+      const config = loadConfig();
+      const registry = loadRegistry();
+      const store = new Store(config.paths.db);
+      const bus = new EventBus(store, config.paths.events);
+      const client = new JiraClient(config.jira, { log: log.child('jira') });
+      const source = new JiraTicketSource(client);
+      const statusPlan = planStatuses(await projectStatuses(client, projectKeyOf(issueKey)!));
+
+      const governor = new Governor({
+        store, log: log.child('gov'), maxStepsPerDay: config.governance.maxStepsPerDay,
+      });
+      log.info('step quota', governor.usage());
+
+      const controller = new AbortController();
+      const onSigint = () => {
+        log.warn('abort requested; stopping after the current agent');
+        controller.abort();
+      };
+      process.once('SIGINT', onSigint);
+
+      const started = Date.now();
+      try {
+        const result = await runEpic(issueKey, {
+          config, registry, store, bus, source, governor, log: log.child('epic'), statusPlan,
+          decomposeOnly: args.includes('--decompose-only'),
+          signal: controller.signal,
+          onEvent: (type: string, payload: Record<string, unknown>) => {
+            const at = `+${((Date.now() - started) / 1000).toFixed(0)}s`.padStart(7);
+            console.log(`${at}  ${type.padEnd(16)} ${summarize(type, payload)}`);
+          },
+        });
+
+        console.log(`\n  epic     ${issueKey}  ${result.status}`);
+        if (result.reason) console.log(`  reason   ${result.reason}`);
+        for (const story of result.stories) {
+          const state = story.skipped ? 'skipped' : (story.result?.status ?? 'not run');
+          console.log(`    ${story.key.padEnd(8)} ${state.padEnd(8)} ${story.title}`);
+          if (story.result?.prUrl) console.log(`             ${story.result.prUrl}`);
+        }
+        const total = result.stories.reduce((sum, s) => sum + (s.result?.run.estCostUsd ?? 0), 0);
+        console.log(`\n  run      ${result.run.id}`);
+        console.log(`  cost     $${(result.run.estCostUsd + total).toFixed(4)} (estimate)`);
+        console.log(`  time     ${((Date.now() - started) / 60000).toFixed(1)} min\n`);
+
+        if (result.status !== 'done') process.exitCode = 1;
+      } finally {
+        process.off('SIGINT', onSigint);
+        store.close();
+      }
+    },
+  },
   'reset-demo': { summary: 'Reset demo-app, branches, and Jira to a clean slate', milestone: 'M7' },
 };
 

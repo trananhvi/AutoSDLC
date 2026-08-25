@@ -133,6 +133,7 @@ describe('finding helpers', () => {
 describe('artifact registry', () => {
   it('names one file per handoff', () => {
     expect(Object.values(ARTIFACTS).map((a) => a.file)).toEqual([
+      'backlog.json',
       'story.json',
       'review.json',
       'test-report.json',

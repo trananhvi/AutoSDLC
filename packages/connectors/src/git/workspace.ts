@@ -40,6 +40,13 @@ export interface CreateWorkspaceOptions {
   branch: string;
   baseBranch: string;
   remote: string;
+  /**
+   * Check out detached instead of creating a branch.
+   *
+   * Decomposition only reads the repository; leaving a branch behind for every
+   * epic would litter the repo with refs nothing ever pushes.
+   */
+  detached?: boolean;
 }
 
 /**
@@ -66,7 +73,12 @@ export async function createWorkspace(options: CreateWorkspaceOptions): Promise<
   await deleteBranchIfPresent(repoPath, branch);
 
   const startPoint = `${remote}/${baseBranch}`;
-  await git(repoPath, ['worktree', 'add', '-b', branch, path, startPoint]);
+  await git(
+    repoPath,
+    options.detached
+      ? ['worktree', 'add', '--detach', path, startPoint]
+      : ['worktree', 'add', '-b', branch, path, startPoint],
+  );
   const baseSha = (await git(path, ['rev-parse', 'HEAD'])).trim();
 
   return {
