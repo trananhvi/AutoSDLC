@@ -15,7 +15,7 @@ We're building a working equivalent in order to **observe how the agents actuall
 | **Agent runtime** | **`claude -p` subprocess — subscription auth, no API spend** |
 | Agent roles | BA, Developer, QA, Reviewer |
 | Platform language | TypeScript end-to-end |
-| Target codebase | Seeded demo app in a local git repo |
+| Target codebase | **Multi-project: a registry maps each Jira project to its own repo** |
 | Autonomy | Fully autonomous, human-on-the-loop (watch + abort) |
 | Intake unit | Epic — BA decomposes it into stories |
 | Story execution | Sequential, one PR per story |
@@ -122,6 +122,38 @@ Four ideas carry the design:
 
 ---
 
+## Routing work to the right repository
+
+One orchestrator serves many customers. Customer 1's login page and customer 2's bookstore are different Jira projects and different repos, and a story must never land in the wrong one.
+
+**The issue key is the routing information.** `LOGIN-14` belongs to customer 1, `BOOK-3` to customer 2. Nothing else needs to be configured per run — the orchestrator reads the prefix. `runs.project_key` is *derived* from the issue key in `Store.createRun`, never passed in, so the two cannot disagree.
+
+Two files, two owners:
+
+| File | Lives in | Answers |
+|---|---|---|
+| `autosdlc.projects.json` | the orchestrator | **which** repo does `BOOK-3` go to |
+| `autosdlc.target.json` | each target repo | **how** do I install, test, and branch here |
+
+```jsonc
+// autosdlc.projects.json — gitignored; commit the .example
+{ "projects": [
+  { "jiraProject": "AUTO",  "path": "./demo-app",             "owner": "trananhvi", "repo": "expense-api" },
+  { "jiraProject": "LOGIN", "path": "../customer1-login",     "owner": "trananhvi", "repo": "customer1-login" },
+  { "jiraProject": "BOOK",  "path": "../customer2-bookstore", "owner": "trananhvi", "repo": "customer2-bookstore" }
+]}
+```
+
+The split matters because customer 1's login page might be .NET while the bookstore is Node. The orchestrator never learns the difference — it reads `testCommand` from the target repo and runs it. Adding a customer means one registry entry plus one file in their repo; it never means editing orchestrator code or `.env`.
+
+A missing `autosdlc.target.json` is not an error — Node defaults apply — but `explicit: false` is surfaced, because a repo that never declared its test command is one `npm test` away from silently reporting green on a suite that never ran.
+
+**One poll covers every project**: `jqlProjectClause()` builds `project IN (AUTO, LOGIN)` from the enabled entries. Worktrees are namespaced `workspaces/<projectKey>/<runId>/`.
+
+**Multi-project does not mean parallel.** Rate limits are per-account, so the governor still runs exactly one `claude -p` at a time, globally. Two customers' epics queue behind each other. That is a real consequence of running on a subscription rather than a design choice, and it is the honest answer to "can this serve three clients at once?" — yes, but sequentially.
+
+---
+
 ## How a run is triggered
 
 `npm run dev` starts the poller, the HTTP/SSE API, and the dashboard in a single local process, and keeps running until you stop it.
@@ -160,6 +192,7 @@ JQL: project = AUTO AND issuetype = Epic
 c:\Claude\AutoSDLC\
   PLAN.md
   package.json                 # npm workspaces root
+  autosdlc.projects.json       # which Jira project -> which repo (gitignored)
   packages/
     core/          src/{types,events,store,config,governor,logger}.ts
     connectors/    src/jira/{client,adf,poller,transitions,issues}.ts
@@ -184,7 +217,7 @@ c:\Claude\AutoSDLC\
 ## Data model (`packages/core`, SQLite via built-in `node:sqlite`)
 
 ```ts
-Run     { id, kind: 'epic'|'story', parentRunId?, issueKey, title,
+Run     { id, kind: 'epic'|'story', parentRunId?, issueKey, projectKey, title,
           state, attempt, ordinal?, estCostUsd, startedAt, endedAt, status }
 Step    { id, runId, agent, state, model, sessionId, exitCode,
           inputTokens, outputTokens, estCostUsd, durationMs, verdict }
@@ -354,8 +387,11 @@ Also added `.gitattributes` (`* text=auto eol=lf`) to both repos — without it,
 
 **Still outstanding:** creating and pushing `expense-api`, which M3 needs before it can open a real PR.
 
-### M1 — The runner ⭐
-`packages/runner`: spawn wrapper, NDJSON stream parser covering every message type, session-ID capture, SIGINT abort, exit-code classification, and the `scripts/hook.js` bridge with a `PreToolUse` deny path. Prove it in isolation with a throwaway prompt against `demo-app`.
+### M1 — Targets & the runner ⭐
+
+**Part A — multi-project routing ✅ DONE.** Added ahead of the runner so nothing bakes in a single-target assumption: `projects.ts` (registry, `projectKeyOf`, `resolveProject`, `jqlProjectClause`, `checkProject`), `target.ts` (per-repo contract with Node defaults and an `explicit` flag), and schema **v2** adding `runs.project_key` — derived from the issue key in `createRun`, never passed in. `npm run cli -- projects` validates every registered repo. The v1→v2 migration was verified against the existing database rather than a fresh one. 31 tests pass.
+
+**Part B — the runner.** `packages/runner`: spawn wrapper, NDJSON stream parser covering every message type, session-ID capture, SIGINT abort, exit-code classification, and the `scripts/hook.js` bridge with a `PreToolUse` deny path. Prove it in isolation with a throwaway prompt against `demo-app`.
 **Done when:** `npm run cli -- runner:demo` streams a live agent run into the terminal as typed events, a `PreToolUse` policy denies a `git push origin main`, and Ctrl-C ends the turn cleanly with a resumable session ID.
 
 ### M2 — Jira connector

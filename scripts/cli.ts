@@ -8,7 +8,19 @@
  * so and names the milestone, rather than failing with a stack trace.
  */
 import { resolve } from 'node:path';
-import { EventBus, Store, createLogger, isConfigured, loadConfig, ROOT_DIR } from '@autosdlc/core';
+import {
+  EventBus,
+  Store,
+  TARGET_FILENAME,
+  checkProject,
+  createLogger,
+  isConfigured,
+  jqlProjectClause,
+  loadConfig,
+  loadRegistry,
+  loadTargetContract,
+  ROOT_DIR,
+} from '@autosdlc/core';
 
 const log = createLogger('info', 'cli');
 
@@ -45,6 +57,38 @@ const COMMANDS: Record<string, Command> = {
       } finally {
         store.close();
       }
+    },
+  },
+
+  projects: {
+    summary: 'List registered projects and check each target repo is usable',
+    run: () => {
+      const registry = loadRegistry();
+      let allOk = true;
+
+      for (const project of registry.projects) {
+        const check = checkProject(project);
+        const target = check.ok ? loadTargetContract(check.path) : null;
+        const flag = !project.enabled ? 'disabled' : check.ok ? 'ok' : 'PROBLEM';
+
+        console.log(`\n  ${project.jiraProject}-*  ->  ${project.owner}/${project.repo}  [${flag}]`);
+        if (project.label) console.log(`    ${project.label}`);
+        console.log(`    path         ${check.path}`);
+        console.log(`    base branch  ${project.baseBranch}`);
+
+        if (target) {
+          console.log(`    test         ${target.contract.testCommand}`);
+          console.log(`    branch       ${target.contract.branchPrefix}${project.jiraProject}-<n>`);
+          if (!target.explicit) {
+            console.log(`    note         no ${TARGET_FILENAME}; assuming Node defaults`);
+          }
+        }
+        for (const problem of check.problems) console.log(`    problem      ${problem}`);
+        if (project.enabled && !check.ok) allOk = false;
+      }
+
+      console.log(`\n  poll clause  ${jqlProjectClause(registry)}\n`);
+      if (!allOk) process.exitCode = 1;
     },
   },
 

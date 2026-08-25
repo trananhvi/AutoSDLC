@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { resolve, isAbsolute } from 'node:path';
+import { resolve } from 'node:path';
 import { z } from 'zod';
 import { LOG_LEVELS } from './logger.ts';
 
@@ -11,7 +11,8 @@ const ConfigSchema = z.object({
     baseUrl: z.string().url(),
     email: z.string().email(),
     apiToken: z.string().min(1),
-    projectKey: z.string().min(1),
+    // No projectKey: which projects to poll comes from autosdlc.projects.json,
+    // so adding a customer never means editing .env.
   }),
   trigger: z.object({
     label: z.string().min(1).default('autosdlc'),
@@ -20,22 +21,17 @@ const ConfigSchema = z.object({
     mode: z.enum(['and', 'or']).default('and'),
     pollIntervalMs: z.coerce.number().int().min(5_000).default(30_000),
   }),
-  target: z.object({
-    repoPath: z.string().min(1),
-    remote: z.string().min(1).default('origin'),
-    baseBranch: z.string().min(1).default('main'),
-  }),
   /**
+   * Only the token is global. Owner and repo are per-project and live in the
+   * registry, so one token can serve several customers' repositories.
+   *
    * Absent until M3 needs to open a pull request, so the daemon boots for
    * Jira-only work without a GitHub token on disk.
    */
-  github: z
-    .object({
-      token: z.string().min(1),
-      owner: z.string().min(1),
-      repo: z.string().min(1),
-    })
-    .optional(),
+  github: z.object({ token: z.string().min(1) }).optional(),
+  git: z.object({
+    remote: z.string().min(1).default('origin'),
+  }),
   server: z.object({
     port: z.coerce.number().int().min(1).max(65535).default(4319),
     logLevel: z.enum(LOG_LEVELS).default('info'),
@@ -70,14 +66,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (existsSync(envFile)) process.loadEnvFile(envFile);
 
   const dataDir = resolve(ROOT_DIR, 'data');
-  const targetPath = env.TARGET_REPO_PATH ?? './demo-app';
 
   const parsed = ConfigSchema.safeParse({
     jira: {
       baseUrl: env.JIRA_BASE_URL,
       email: env.JIRA_EMAIL,
       apiToken: env.JIRA_API_TOKEN,
-      projectKey: env.JIRA_PROJECT_KEY,
     },
     trigger: {
       label: env.TRIGGER_LABEL,
@@ -85,14 +79,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       mode: env.TRIGGER_MODE,
       pollIntervalMs: env.POLL_INTERVAL_MS,
     },
-    target: {
-      repoPath: isAbsolute(targetPath) ? targetPath : resolve(ROOT_DIR, targetPath),
-      remote: env.TARGET_REPO_REMOTE,
-      baseBranch: env.TARGET_REPO_BASE_BRANCH,
-    },
-    github: env.GITHUB_TOKEN
-      ? { token: env.GITHUB_TOKEN, owner: env.GITHUB_OWNER, repo: env.GITHUB_REPO }
-      : undefined,
+    github: env.GITHUB_TOKEN ? { token: env.GITHUB_TOKEN } : undefined,
+    git: { remote: env.GIT_REMOTE },
     server: {
       port: env.PORT,
       logLevel: env.LOG_LEVEL,

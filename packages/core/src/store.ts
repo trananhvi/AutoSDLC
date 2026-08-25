@@ -14,9 +14,9 @@ import type {
   Step,
   StepStatus,
 } from './types.ts';
-import { newId } from './ids.ts';
+import { newId, projectKeyOf } from './ids.ts';
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const MIGRATIONS: string[] = [
   /* v1 */ `
@@ -88,11 +88,18 @@ const MIGRATIONS: string[] = [
     updated_at INTEGER NOT NULL
   );
   `,
+
+  /* v2 — route work by Jira project, so two customers never share a repo. */ `
+  ALTER TABLE runs ADD COLUMN project_key TEXT NOT NULL DEFAULT '';
+  UPDATE runs SET project_key = substr(issue_key, 1, instr(issue_key, '-') - 1)
+    WHERE project_key = '' AND instr(issue_key, '-') > 1;
+  CREATE INDEX runs_project ON runs(project_key);
+  `,
 ];
 
 type RunRow = {
-  id: string; kind: string; parent_run_id: string | null; issue_key: string; title: string;
-  state: string; status: string; attempt: number; ordinal: number | null;
+  id: string; kind: string; parent_run_id: string | null; issue_key: string; project_key: string;
+  title: string; state: string; status: string; attempt: number; ordinal: number | null;
   est_cost_usd: number; started_at: number; ended_at: number | null; error: string | null;
 };
 
@@ -155,15 +162,25 @@ export class Store {
   createRun(input: CreateRunInput): Run {
     const id = newId(input.kind);
     const now = Date.now();
+    // Derived, never passed in: the project key and the issue key cannot disagree.
+    const projectKey = projectKeyOf(input.issueKey) ?? '';
     this.db
       .prepare(
-        `INSERT INTO runs (id, kind, parent_run_id, issue_key, title, state, status,
+        `INSERT INTO runs (id, kind, parent_run_id, issue_key, project_key, title, state, status,
                            attempt, ordinal, est_cost_usd, started_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'running', 0, ?, 0, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 0, ?, 0, ?)`,
       )
-      .run(id, input.kind, input.parentRunId ?? null, input.issueKey, input.title,
+      .run(id, input.kind, input.parentRunId ?? null, input.issueKey, projectKey, input.title,
            input.state, input.ordinal ?? null, now);
     return this.getRun(id)!;
+  }
+
+  /** Every run for one customer's project, newest first. */
+  runsForProject(projectKey: string, limit = 50): Run[] {
+    const rows = this.db
+      .prepare('SELECT * FROM runs WHERE project_key = ? ORDER BY started_at DESC LIMIT ?')
+      .all(projectKey, limit) as RunRow[];
+    return rows.map(toRun);
   }
 
   getRun(id: string): Run | null {
@@ -376,6 +393,7 @@ function toRun(r: RunRow): Run {
     kind: r.kind as RunKind,
     parentRunId: r.parent_run_id,
     issueKey: r.issue_key,
+    projectKey: r.project_key,
     title: r.title,
     state: r.state as RunState,
     status: r.status as RunStatus,

@@ -11,6 +11,10 @@ runtime/
 .env
 .env.local
 
+# Local project registry: machine-specific repo paths.
+# Commit autosdlc.projects.json.example instead.
+autosdlc.projects.json
+
 # The agents' target repo is its own git repo
 demo-app/
 

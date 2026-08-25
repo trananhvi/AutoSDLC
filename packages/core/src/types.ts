@@ -57,6 +57,8 @@ export interface Run {
   kind: RunKind;
   parentRunId: string | null;
   issueKey: string;
+  /** Derived from the issue key. Routes the run to a repository. */
+  projectKey: string;
   title: string;
   state: RunState;
   status: RunStatus;

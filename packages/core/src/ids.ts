@@ -14,3 +14,16 @@ export function newId(prefix: string): string {
 export function slugKey(issueKey: string): string {
   return issueKey.replace(/[^A-Za-z0-9-]/g, '-').toUpperCase();
 }
+
+export const PROJECT_KEY_RE = /^[A-Z][A-Z0-9_]*$/;
+
+/**
+ * `BOOK-3` → `BOOK`. Returns null for anything that isn't an issue key.
+ *
+ * Lives here rather than in projects.ts so the store can derive a run's project
+ * without depending on config loading.
+ */
+export function projectKeyOf(issueKey: string): string | null {
+  const match = /^([A-Z][A-Z0-9_]*)-\d+$/.exec(issueKey.trim());
+  return match?.[1] ?? null;
+}

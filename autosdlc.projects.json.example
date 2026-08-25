@@ -1,0 +1,37 @@
+{
+  "$comment": [
+    "Which Jira project maps to which repository.",
+    "The issue key carries the routing: LOGIN-14 goes to customer 1, BOOK-3 to customer 2.",
+    "Copy this to autosdlc.projects.json and edit. That file is gitignored.",
+    "How to build and test each repo is the repo's own business: see autosdlc.target.json there."
+  ],
+  "projects": [
+    {
+      "jiraProject": "AUTO",
+      "label": "AutoSDLC demo target",
+      "path": "./demo-app",
+      "owner": "trananhvi",
+      "repo": "expense-api",
+      "baseBranch": "main",
+      "enabled": true
+    },
+    {
+      "jiraProject": "LOGIN",
+      "label": "Customer 1 - login page",
+      "path": "../customer1-login",
+      "owner": "trananhvi",
+      "repo": "customer1-login",
+      "baseBranch": "main",
+      "enabled": false
+    },
+    {
+      "jiraProject": "BOOK",
+      "label": "Customer 2 - bookstore",
+      "path": "../customer2-bookstore",
+      "owner": "trananhvi",
+      "repo": "customer2-bookstore",
+      "baseBranch": "main",
+      "enabled": false
+    }
+  ]
+}
