@@ -6,10 +6,6 @@ import { LOG_LEVELS } from './logger.ts';
 /** Repo root — this file lives at packages/core/src/config.ts. */
 export const ROOT_DIR = resolve(import.meta.dirname, '..', '..', '..');
 
-const bool = z
-  .union([z.boolean(), z.string()])
-  .transform((v) => (typeof v === 'boolean' ? v : /^(1|true|yes|on)$/i.test(v)));
-
 const ConfigSchema = z.object({
   jira: z.object({
     baseUrl: z.string().url(),
@@ -29,6 +25,17 @@ const ConfigSchema = z.object({
     remote: z.string().min(1).default('origin'),
     baseBranch: z.string().min(1).default('main'),
   }),
+  /**
+   * Absent until M3 needs to open a pull request, so the daemon boots for
+   * Jira-only work without a GitHub token on disk.
+   */
+  github: z
+    .object({
+      token: z.string().min(1),
+      owner: z.string().min(1),
+      repo: z.string().min(1),
+    })
+    .optional(),
   server: z.object({
     port: z.coerce.number().int().min(1).max(65535).default(4319),
     logLevel: z.enum(LOG_LEVELS).default('info'),
@@ -83,6 +90,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       remote: env.TARGET_REPO_REMOTE,
       baseBranch: env.TARGET_REPO_BASE_BRANCH,
     },
+    github: env.GITHUB_TOKEN
+      ? { token: env.GITHUB_TOKEN, owner: env.GITHUB_OWNER, repo: env.GITHUB_REPO }
+      : undefined,
     server: {
       port: env.PORT,
       logLevel: env.LOG_LEVEL,

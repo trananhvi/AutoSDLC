@@ -313,7 +313,7 @@ This is the section that changes most under `claude -p`. Plan usage is a rolling
 - any `git push` to `main`/`master`; any `--force`
 - `rm -rf`, `git reset --hard` outside the run worktree
 - `Write`/`Edit` outside `workspaces/<runId>/`
-- `gh pr merge` unless the orchestrator has recorded green tests for that run
+- any merge of a pull request unless the orchestrator has recorded green tests for that run (agents never merge; the orchestrator does, via the REST API)
 - any invocation containing `--bare` (belt and braces against accidental API billing)
 
 **Kill switch:** `POST /api/runs/:id/abort` sends **SIGINT** to the active subprocess and stops dispatch. SIGINT rather than SIGTERM so the turn ends cleanly and the session stays resumable.
@@ -350,7 +350,9 @@ Also added `.gitattributes` (`* text=auto eol=lf`) to both repos — without it,
 
 **Verified:** `claude -p` returns `AUTH_OK` on subscription auth with `ANTHROPIC_API_KEY` unset, and the result JSON reports `fast_mode_disabled_reason: "extra_usage_disabled"` — confirming the API-credit fallback is already off. `GET /api/health` reports `anthropicApiKeyPresent: false`. 12 core tests and 11 demo-app tests pass; both typecheck clean.
 
-**Still outstanding:** pushing `demo-app` to a private GitHub repo (needed before M3 can open a real PR).
+**Repos:** the orchestrator lives at `github.com/trananhvi/AutoSDLC` (pushed). The agents' target lives separately at `github.com/trananhvi/expense-api` — a second repo on purpose, so agent-authored PRs never mix into the platform's own history and a bad run cannot touch the orchestrator.
+
+**Still outstanding:** creating and pushing `expense-api`, which M3 needs before it can open a real PR.
 
 ### M1 — The runner ⭐
 `packages/runner`: spawn wrapper, NDJSON stream parser covering every message type, session-ID capture, SIGINT abort, exit-code classification, and the `scripts/hook.js` bridge with a `PreToolUse` deny path. Prove it in isolation with a throwaway prompt against `demo-app`.
@@ -433,6 +435,6 @@ npm run dev                                # M6 — poller + API + dashboard
 - **`--json-schema` vs file artifacts.** Benchmark in M3 and commit to one.
 - **Jira statuses on the free tier** — team-managed projects allow custom statuses; confirm in M2 before writing the transition map.
 - **Epic → Story parent field** — verify `fields.parent` works for your project type; company-managed projects still use the "Epic Link" custom field.
-- **GitHub PR creation** — `gh` CLI (simpler, needs local auth) vs Octokit. Decide in M3; `gh` is fine for a POC.
+- ~~**GitHub PR creation**~~ — **decided:** the GitHub REST API with a fine-grained token from `.env`, not the `gh` CLI. One less external dependency, no interactive login, and the same code path works unchanged in a container later. Token is scoped to the *target* repo only.
 - **CI** — GitHub Actions on the demo repo gives a real green/red signal for VERIFY. If setup drags, the QA agent's local test run is an acceptable stand-in for v1.
 - **Anthropic's terms** — the Agent SDK docs note that offering claude.ai login or subscription rate limits to *third parties* in a product needs prior approval. An internal POC you run yourself is not that, but keep it internal.
