@@ -21,6 +21,14 @@ export interface PolicyContext {
    * Gates merges — an agent may never merge its own unverified work.
    */
   testsGreen?: boolean;
+  /**
+   * Agents commit; the orchestrator pushes.
+   *
+   * Denying `git push` outright is stronger than policing which branch it
+   * targets, and it costs the agent nothing: its job is to produce commits.
+   * With this off, no argument about refspecs or remotes can reach the network.
+   */
+  allowPush?: boolean;
 }
 
 export interface PolicyInput {
@@ -62,6 +70,16 @@ function unquote(value: string): string {
 function checkGitPush(command: string, ctx: PolicyContext): PolicyDecision | null {
   const parts = tokens(command);
   if (parts[0] !== 'git' || !parts.includes('push')) return null;
+
+  if (!ctx.allowPush) {
+    return {
+      allow: false,
+      rule: 'git.push.disabled',
+      reason:
+        'Agents commit; the orchestrator pushes and opens the pull request. ' +
+        'Commit your work locally and finish — the branch will be published for you.',
+    };
+  }
 
   if (parts.some((t) => t === '--force' || t === '-f' || t.startsWith('--force-with-lease'))) {
     return {

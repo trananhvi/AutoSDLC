@@ -9,6 +9,8 @@ const ctx: PolicyContext = {
   baseBranch: 'main',
   protectedPaths: ['CONVENTIONS.md', 'autosdlc.target.json'],
   testsGreen: false,
+  // Most tests exercise the branch rules, which only apply when push is allowed.
+  allowPush: true,
 };
 
 const bash = (command: string) => evaluateToolUse({ toolName: 'Bash', toolInput: { command } }, ctx);
@@ -23,6 +25,27 @@ describe('splitCommands', () => {
     ]);
     expect(splitCommands('a; b | c || d')).toEqual(['a', 'b', 'c', 'd']);
     expect(splitCommands('  \n npm test \n ')).toEqual(['npm test']);
+  });
+});
+
+describe('push is disabled for agents by default', () => {
+  const noPush = (command: string) =>
+    evaluateToolUse({ toolName: 'Bash', toolInput: { command } }, { ...ctx, allowPush: false });
+
+  it('denies every push, not just pushes to protected branches', () => {
+    expect(noPush('git push origin auto/ASD-4').rule).toBe('git.push.disabled');
+    expect(noPush('git push').rule).toBe('git.push.disabled');
+    expect(noPush('git push --set-upstream origin HEAD').rule).toBe('git.push.disabled');
+  });
+
+  it('tells the agent what to do instead', () => {
+    expect(noPush('git push origin auto/ASD-4').reason).toMatch(/orchestrator pushes/);
+  });
+
+  it('still allows committing, which is the agent job', () => {
+    expect(noPush('git add -A').allow).toBe(true);
+    expect(noPush('git commit -m "feat: add summary endpoint"').allow).toBe(true);
+    expect(noPush('git status --short').allow).toBe(true);
   });
 });
 

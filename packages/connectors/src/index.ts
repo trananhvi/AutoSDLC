@@ -5,3 +5,6 @@ export * from './jira/client.ts';
 export * from './jira/transitions.ts';
 export * from './ticket-source.ts';
 export * from './poller.ts';
+export * from './exec.ts';
+export * from './git/workspace.ts';
+export * from './git/github.ts';

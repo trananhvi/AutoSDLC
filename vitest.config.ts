@@ -8,6 +8,7 @@ export default defineConfig({
       '@autosdlc/runner': resolve(import.meta.dirname, 'packages/runner/src/index.ts'),
       '@autosdlc/connectors': resolve(import.meta.dirname, 'packages/connectors/src/index.ts'),
       '@autosdlc/agents': resolve(import.meta.dirname, 'packages/agents/src/index.ts'),
+      '@autosdlc/orchestrator': resolve(import.meta.dirname, 'packages/orchestrator/src/index.ts'),
     },
   },
   test: {

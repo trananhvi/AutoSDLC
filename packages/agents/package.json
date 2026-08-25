@@ -1,0 +1,16 @@
+{
+  "name": "@autosdlc/agents",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@autosdlc/core": "*",
+    "@autosdlc/connectors": "*",
+    "@autosdlc/runner": "*",
+    "zod": "^4.1.0"
+  }
+}

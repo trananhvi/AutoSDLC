@@ -36,6 +36,7 @@ import {
   planStatuses,
   projectStatuses,
 } from '@autosdlc/connectors';
+import { runDevStory } from '@autosdlc/orchestrator/dev-story.ts';
 
 /** One line per event, so a live run reads as a narrative rather than a dump. */
 function summarize(type: string, payload: Record<string, unknown>): string {
@@ -59,6 +60,18 @@ function summarize(type: string, payload: Record<string, unknown>): string {
       return `rate limited, waiting ${p.retryDelayMs}ms`;
     case 'agent.finished':
       return `${p.status}  turns=${p.numTurns} denies=${p.denials} $${Number(p.estCostUsd ?? 0).toFixed(4)}`;
+    case 'run.started':
+      return `${p.issueKey} ${p.summary ?? ''}`;
+    case 'run.finished':
+      return `PR ${p.prUrl}  tests=${p.testsGreen ? 'green' : 'FAILING'}  commits=${p.commits}`;
+    case 'run.failed':
+      return `BLOCKED ${p.reason}`;
+    case 'jira.transition':
+      return `${p.key ?? ''} -> ${p.to}`;
+    case 'git.commit':
+      return `${p.event} ${p.branch ?? p.sha ?? ''} ${p.count ? `(${p.count} commits, ${p.stat ?? ''})` : ''}`.trim();
+    case 'pr.opened':
+      return `#${p.number} ${p.url}${p.reused ? ' (reused)' : ''}`;
     default:
       return JSON.stringify(payload).slice(0, 110);
   }
@@ -330,7 +343,57 @@ const COMMANDS: Record<string, Command> = {
   },
 
   'seed-jira': { summary: 'Create project statuses and a sample epic', milestone: 'M2' },
-  story: { summary: 'Run one story through the pipeline: story <KEY>', milestone: 'M3' },
+  story: {
+    summary: 'Run one story: story <KEY> [--agent dev]',
+    run: async (args) => {
+      const issueKey = args[0];
+      if (!issueKey) throw new Error('usage: npm run cli -- story <KEY> [--agent dev]');
+
+      const config = loadConfig();
+      const registry = loadRegistry();
+      const store = new Store(config.paths.db);
+      const bus = new EventBus(store, config.paths.events);
+      const client = new JiraClient(config.jira, { log: log.child('jira') });
+      const source = new JiraTicketSource(client);
+
+      const projectKey = projectKeyOf(issueKey)!;
+      const statusPlan = planStatuses(await projectStatuses(client, projectKey));
+      if (statusPlan.missing.length > 0) {
+        log.warn('board is missing statuses; states share columns', { missing: statusPlan.missing });
+      }
+
+      const controller = new AbortController();
+      const onSigint = () => {
+        log.warn('abort requested; stopping the agent');
+        controller.abort();
+      };
+      process.once('SIGINT', onSigint);
+
+      const started = Date.now();
+      try {
+        const result = await runDevStory(issueKey, {
+          config, registry, store, bus, source, log: log.child('story'), statusPlan,
+          signal: controller.signal,
+          onEvent: (type: string, payload: Record<string, unknown>) => {
+            const at = `+${((Date.now() - started) / 1000).toFixed(1)}s`.padStart(8);
+            console.log(`${at}  ${type.padEnd(16)} ${summarize(type, payload)}`);
+          },
+        });
+
+        console.log(`\n  status  ${result.status}`);
+        if (result.prUrl) console.log(`  PR      ${result.prUrl}`);
+        if (result.reason) console.log(`  reason  ${result.reason}`);
+        console.log(`  run     ${result.run.id}`);
+        console.log(`  cost    $${result.run.estCostUsd.toFixed(4)} (estimate)`);
+        console.log(`  time    ${((Date.now() - started) / 1000).toFixed(0)}s\n`);
+
+        if (result.status !== 'done') process.exitCode = 1;
+      } finally {
+        process.off('SIGINT', onSigint);
+        store.close();
+      }
+    },
+  },
   epic: { summary: 'Decompose and dispatch an epic: epic <KEY>', milestone: 'M5' },
   'reset-demo': { summary: 'Reset demo-app, branches, and Jira to a clean slate', milestone: 'M7' },
 };

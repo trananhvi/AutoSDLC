@@ -437,9 +437,26 @@ Also added `.gitattributes` (`* text=auto eol=lf`) to both repos — without it,
 
 To finish: **Project settings → Issues → Workflow → Edit**, add `Ready for AI`, `Decomposing`, `Refining`, `In Test`, `Blocked`, allow transitions between all statuses, then re-run `npm run cli -- jira:ping` — it should print `workflow complete`.
 
-### M3 — First agent, end to end ⭐
-Wire **only the Dev agent** against a hand-written story: story → git worktree → `claude -p` → commit on `auto/AUTO-2` → PR → Jira comment with the PR link → transition to `In Review`. Benchmark file-artifact handoff against `--json-schema` here and pick one.
-**Done when:** you move a story to `In Progress`, walk away, and come back to a PR. Spend real time watching the raw stream before building anything else — this is the observation you came for.
+### M3 — First agent, end to end ✅ **DONE**
+`packages/agents` (roles, context pack, Dev prompt), git worktrees, `runCommand`, the GitHub REST client, and `orchestrator/dev-story.ts`. `npm run cli -- story ASD-4` took a Jira story to [PR #1](https://github.com/trananhvi/expense-api/pull/1) in **120 seconds**, unattended, tests green.
+
+**Design change made here: agents commit, the orchestrator pushes.** Originally the Dev agent was to push and open its own PR. Denying `git push` outright is far stronger than policing which branch it targets, and costs the agent nothing — its job is to produce commits. Combined with no `WebFetch`/`WebSearch`, the Dev agent has **no network access by any route**. The orchestrator publishes the branch and opens the PR with a token the agent never sees.
+
+**The orchestrator re-runs the tests itself** after the agent finishes, rather than believing the agent's report. Self-reported success is the failure mode that matters most in an unattended loop.
+
+**Observed agent behaviour** (the reason this POC exists):
+- It read `store.ts`, `types.ts`, `routes/expenses.ts` and the test file *before* writing anything.
+- It respected the layering in `CONVENTIONS.md` exactly: type + Zod schema in `types.ts`, aggregation in `store.ts`, validation-only in the route.
+- It reused `ExpenseQuerySchema.pick({from, to})` instead of duplicating the filter schema, and reused `this.list(query)` instead of reimplementing filtering.
+- It caught the Express route-shadowing trap unprompted, saying so out loud: *"must be placed before `/:id` to avoid being shadowed"*. That is the single bug most likely to slip past a human reviewer here.
+- It kept money in integer cents.
+
+**Cost:** $0.58 estimated for one small story on Sonnet, 15 turns, 120s wall clock — of which ~12s was `npm install` into the fresh worktree.
+
+**Notes:**
+- Worktrees are **retained** after a run. They are the evidence, and M4's rework loop reuses them; `reset-demo` clears them.
+- `commitAll` sweeps anything the agent left uncommitted, but **logs a warning when it has to** — an agent that does not commit is a prompt problem worth seeing, not something to paper over silently.
+- A retried run reuses an existing open PR rather than failing on a duplicate branch.
 
 ### M4 — Story pipeline
 Add BA-refine, Reviewer, and QA with Zod-validated artifacts and the repair turn. Rework loop with `--resume`, `attempt` counting, `NEEDS_HUMAN` escalation, the full policy denylist, and the governor's serialization and rate-limit backpressure. Crash recovery: on boot, re-read Jira and resume any story in an agent-owned status.

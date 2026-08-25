@@ -25,7 +25,9 @@
       "@autosdlc/core/*": ["packages/core/src/*"],
       "@autosdlc/runner": ["packages/runner/src/index.ts"],
       "@autosdlc/connectors": ["packages/connectors/src/index.ts"],
-      "@autosdlc/agents": ["packages/agents/src/index.ts"]
+      "@autosdlc/agents": ["packages/agents/src/index.ts"],
+      "@autosdlc/orchestrator": ["packages/orchestrator/src/index.ts"],
+      "@autosdlc/orchestrator/*": ["packages/orchestrator/src/*"]
     }
   },
   "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts", "scripts/**/*.ts"],
