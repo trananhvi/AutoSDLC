@@ -1,0 +1,424 @@
+# AutoSDLC — a Velox-style agentic SDLC orchestrator
+
+## Context
+
+KMS Technology's **Velox** is an agentic AI orchestration platform for the SDLC: specialized agents plus deep project context wired into human-in-the-loop workflows, integrated with Jira, with governance that shifts from *human-in-the-loop* toward *human-on-the-loop* "as trust is earned." The public demo shows agents picking up work, developing and testing it, and writing results back to Jira.
+
+We're building a working equivalent in order to **observe how the agents actually do it** — where they succeed, where they hallucinate, where handoffs break, and what governance is genuinely required. This is an internal demo/POC, not a product.
+
+**Decisions made:**
+
+| Decision | Choice |
+|---|---|
+| Goal | Internal demo/POC — real Jira, web UI, live agent feed |
+| Ticket source | Real Jira Cloud (free tier) |
+| **Agent runtime** | **`claude -p` subprocess — subscription auth, no API spend** |
+| Agent roles | BA, Developer, QA, Reviewer |
+| Platform language | TypeScript end-to-end |
+| Target codebase | Seeded demo app in a local git repo |
+| Autonomy | Fully autonomous, human-on-the-loop (watch + abort) |
+| Intake unit | Epic — BA decomposes it into stories |
+| Story execution | Sequential, one PR per story |
+| Trigger | Drag epic to `Ready for AI` column AND label `autosdlc` |
+| Runtime | Persistent local daemon (`pnpm dev`) |
+
+**On autonomy:** full autonomy is the default, but gates are built as *configurable policy* rather than removed — so you can flip one on the moment you observe an agent doing something you don't like. Two hard stops are non-negotiable: agents never push to `main`, and a PR never auto-merges with failing tests.
+
+---
+
+## Runtime: `claude -p` on your subscription
+
+The orchestrator spawns the Claude Code CLI as a subprocess per agent step and consumes its `stream-json` output. **No Anthropic API key is used anywhere.** The constraint becomes your plan's rate limits rather than a dollar bill.
+
+### Guaranteeing zero API spend (do this first, in M0)
+
+```bash
+claude logout
+claude login          # authenticate with Max credentials ONLY
+                      # do NOT add Claude Console credentials during login
+```
+
+Per Anthropic's help centre, logging in with only Pro/Max credentials means Claude Code draws solely from your plan allocation and never prompts to fall back to API credits. Then, in the orchestrator's spawn environment, explicitly clear the key so an inherited variable can't silently start billing:
+
+```ts
+const env = { ...process.env, ANTHROPIC_API_KEY: undefined };
+```
+
+### ⚠ Never pass `--bare`
+
+`--bare` speeds up startup by skipping hooks, MCP, plugins, and `CLAUDE.md` discovery — **and it does not read your subscription login.** In bare mode Claude Code never touches OAuth credentials or the keychain and requires `ANTHROPIC_API_KEY`. It is exactly the wrong flag for this project. Add an assertion in the spawn wrapper that rejects `--bare`, and treat the `authentication_failed` retry event as a hard error rather than something to retry through.
+
+### The spawn shape
+
+```ts
+spawn('claude', [
+  '-p', prompt,
+  '--output-format', 'stream-json',
+  '--verbose',                                  // required for stream-json
+  '--include-partial-messages',                 // token-level streaming for the UI
+  '--model', step.model,                        // 'sonnet' | 'opus'
+  '--permission-mode', step.permissionMode,     // 'acceptEdits' | 'dontAsk'
+  '--allowedTools', step.allowedTools.join(','),
+  '--disallowedTools', step.disallowedTools.join(','),
+  '--append-system-prompt-file', rolePromptPath,
+  '--settings', settingsPath,                   // hooks live here — see below
+  '--forward-subagent-text',                    // see subagent messages in the feed
+  ...(step.resumeSessionId ? ['--resume', step.resumeSessionId] : []),
+], { cwd: worktreePath, env })
+```
+
+**Keep `--settings` and `--mcp-config` files *outside* the worktree.** Both flags accept a path or inline JSON, so hook and MCP config live in `runtime/<runId>/` rather than as a `.claude/settings.json` inside the repo the Dev agent is editing. Otherwise the agent sees them, may edit them, and will likely commit them into the PR diff.
+
+**`-p` starts in Manual permission mode on every plan** — passing `--permission-mode` is mandatory, not optional. Without it every tool call blocks forever.
+
+### Consequences vs. the SDK-library approach
+
+| Concern | How it works with `claude -p` |
+|---|---|
+| Streaming | Parse NDJSON from stdout: `system/init`, `assistant`, `user`, `stream_event`, `system/api_retry`, `result` |
+| Hooks | Shell-command hooks in the `--settings` JSON, pointing at `scripts/hook.js` |
+| Custom tools | External stdio MCP server via `--mcp-config`, or file-based artifacts (preferred — see *Structured handoffs*) |
+| Subagents | `.claude/agents/*.md`, or `--agents <json>`; `--forward-subagent-text` surfaces their text in the stream |
+| Cost tracking | `result` message carries `total_cost_usd` + per-model breakdown (a client-side *estimate*, useful for relative comparison, not a bill) |
+| Session continuity | `session_id` from `system/init`; `--resume <id>` for the rework loop |
+| Abort | **SIGINT**, not SIGTERM. SIGTERM leaves the turn unfinished and exits 143; SIGINT ends the turn cleanly so the session can be resumed |
+| Rate limits | `system/api_retry` events with `error: "rate_limit"` — the orchestrator's primary backpressure signal |
+
+**Hooks become a central policy service.** `scripts/hook.js` is ~30 lines: read the hook payload from stdin, POST it to `http://127.0.0.1:<port>/api/hook`, echo the orchestrator's JSON response to stdout. Policy is evaluated in the orchestrator — one place, unit-testable, hot-editable — and `PreToolUse` returns `{ permissionDecision: "deny", ... }` to block. The same POST is the event-bus feed, so instrumentation and enforcement stay a single code path.
+
+---
+
+## What we're building
+
+```
+Jira Cloud ──poll(JQL)──▶ Ingest ──▶ Run Queue (SQLite)
+                                          │
+                              ┌───── Orchestrator ─────┐
+                              │  epic machine +         │
+                              │  story machine +        │
+                              │  rate-limit governor    │
+                              └───────────┬─────────────┘
+             ┌──────────┬─────────────────┼──────────┬──────────────┐
+          BA Agent   Dev Agent      Reviewer Agent  QA Agent
+             └────── each a `claude -p` subprocess, stream-json ─────┘
+                        │                              ▲
+                  stdout NDJSON               scripts/hook.js
+                        │                    (PreToolUse policy)
+                        └────────────┬────────────────┘
+                        Event Bus (append-only JSONL + SQLite)
+                                     │
+                ┌────────────────────┴───────────────────┐
+         Effects layer                            Web dashboard
+   (Jira create/comment/transition,        (live feed, backlog view, diffs,
+    git branch/commit/PR)                    usage, abort, replay)
+```
+
+Four ideas carry the design:
+
+1. **The Jira issue status *is* the workflow state.** No hidden state machine that can drift from Jira. Crash recovery = re-read Jira.
+2. **Two levels: epic and story.** An epic run owns decomposition and sequencing; each story run owns build → review → test. They share one event stream.
+3. **Every agent turn, tool call, and usage figure is an event row.** The value here is watching and replaying, not just the PR at the end.
+4. **The hook bridge is the control plane** — simultaneously the instrumentation point and the policy enforcement point.
+
+---
+
+## How a run is triggered
+
+`pnpm dev` starts the poller, the HTTP/SSE API, and the dashboard in a single local process, and keeps running until you stop it.
+
+**The gesture, start to finish:**
+
+1. In Jira, create an **Epic** in project `AUTO`. Write the feature request in the description — prose is fine, that's what the BA is for.
+2. Add the label **`autosdlc`**.
+3. Drag the card to the **`Ready for AI`** column.
+4. Within ≤30s the poller matches it. The dashboard shows the epic appearing, and the BA agent starts reading the repo.
+
+**Both conditions are required** (`AND`, configurable to `OR`). This is deliberate: a card dragged into the column while you're still drafting won't fire, and a labelled card parked in `To Do` won't either. Two distinct acts are needed to start consuming your plan allocation, and the second is a physical drag you can't do by accident.
+
+```
+JQL: project = AUTO AND issuetype = Epic
+     AND labels = autosdlc AND status = "Ready for AI"
+```
+
+**Claiming (the concurrency lock).** The first thing the orchestrator does on a match is transition the epic to `Decomposing`. That status change *is* the lock — the epic no longer matches the poll JQL, so a slow decomposition can't be double-started by the next tick. No lock table, and the lock is visible to humans in Jira. If the daemon dies mid-run, the epic is left in `Decomposing`; on boot the orchestrator re-reads agent-owned statuses and resumes.
+
+**Stopping and re-running.** Abort from the dashboard → SIGINT to the subprocess, epic transitions to `Blocked`, dispatch stops. To re-run, drag it back to `Ready for AI`; `scripts/reset-demo.ts` does that plus git and child-story cleanup in one command.
+
+**Other entry points**, same code path:
+
+| Entry point | Use |
+|---|---|
+| `pnpm run:epic AUTO-1` | Development and debugging — bypasses the poller |
+| `pnpm run:story AUTO-2` | Re-run one story without re-running the epic |
+| `POST /api/epics/:key/run` | What a future dashboard "Run" button calls |
+
+---
+
+## Repository layout
+
+```
+c:\Claude\AutoSDLC\
+  PLAN.md
+  package.json                 # pnpm workspace root
+  packages/
+    core/          src/{types,events,store,config,governor,logger}.ts
+    connectors/    src/jira/{client,adf,poller,transitions,issues}.ts
+                   src/git/{workspace,github}.ts
+    runner/        src/{spawn,stream-parser,session,policy}.ts   # the claude -p wrapper
+    agents/        src/{ba-decompose,ba-refine,dev,reviewer,qa}.ts
+                   src/{schemas,context-pack}.ts
+                   prompts/*.md                                   # --append-system-prompt-file
+    orchestrator/  src/{epic-machine,story-machine,runner,server,sse}.ts
+    web/           React + Vite dashboard
+  scripts/{hook.js,seed-jira.ts,reset-demo.ts,replay.ts}
+  demo-app/                    # separate git repo, the agents' target
+  workspaces/                  # per-run git worktrees (gitignored)
+  runtime/                     # per-run --settings / --mcp-config JSON (gitignored)
+  data/                        # autosdlc.db + events/*.jsonl (gitignored)
+```
+
+`packages/runner` is new and is the heart of the change: everything that knows about spawning, flags, NDJSON parsing, and session IDs lives there, so the agents package stays declarative.
+
+---
+
+## Data model (`packages/core`, SQLite via better-sqlite3)
+
+```ts
+Run     { id, kind: 'epic'|'story', parentRunId?, issueKey, title,
+          state, attempt, ordinal?, estCostUsd, startedAt, endedAt, status }
+Step    { id, runId, agent, state, model, sessionId, exitCode,
+          inputTokens, outputTokens, estCostUsd, durationMs, verdict }
+Event   { id, runId, stepId, ts, type, payload }
+Artifact{ id, runId, kind, path, ref }   // 'backlog'|'story'|'diff'|'test-report'|'pr'
+```
+
+`sessionId` is captured from `system/init` and is what makes `--resume` possible in the rework loop. Story events append to the **parent epic's** JSONL so one replay reconstructs the whole feature.
+
+`Event.type`: `run.started`, `epic.decomposed`, `story.created`, `story.dispatched`, `agent.started`, `agent.text`, `agent.thinking`, `tool.pre`, `tool.post`, `tool.denied`, `subagent.text`, `api.retry`, `rate_limit.wait`, `jira.issue.created`, `jira.comment`, `jira.transition`, `git.commit`, `pr.opened`, `pr.merged`, `run.aborted`, `run.finished`.
+
+---
+
+## The two state machines
+
+### Epic machine (`orchestrator/src/epic-machine.ts`)
+
+```
+INTAKE ──▶ DECOMPOSE ──▶ BACKLOG_READY ──▶ DISPATCH ──▶ EPIC_DONE
+             (BA)             │              │  ▲
+                              │              └──┘  next story, dependency order
+                              │
+                        NEEDS_HUMAN  (decomposition rejected / limits / all stories blocked)
+```
+
+`DECOMPOSE` is where the BA agent reads the epic and the repo, then proposes a backlog and creates the child issues in Jira. `BACKLOG_READY` holds for a configurable `reviewWindowMs` (default 0 in autonomous mode) during which the dashboard shows the proposed backlog and you can abort or edit before any code is written. That window is the cheapest intervention point in the system — an epic decomposed wrong wastes every downstream turn.
+
+`DISPATCH` runs stories **one at a time**, in topological order of the BA's declared dependencies. Each story branches from the *current* `main`, so story N sees stories 1..N-1 merged. A blocked story doesn't stop the epic: it is marked `NEEDS_HUMAN`, dependents are skipped, independents continue.
+
+### Story machine (`orchestrator/src/story-machine.ts`)
+
+```
+REFINE ──▶ BUILD ──▶ REVIEW ──▶ TEST ──▶ VERIFY ──▶ DONE
+ (BA)      (Dev)    (Reviewer)  (QA)
+              ▲          │         │
+              └──────────┴─────────┘   rework loop, max 2 attempts
+                                            │
+                                      NEEDS_HUMAN
+```
+
+**The rework loop uses `--resume`.** When the Reviewer returns blocking findings, the Dev step re-runs as `claude -p "<findings>" --resume <devSessionId>` rather than starting cold. The agent keeps its context of why it wrote the code that way, which is both cheaper in tokens and noticeably better in outcome. This is a capability the subprocess approach gives you almost for free, and it's worth instrumenting: compare resumed rework against cold rework as one of the POC's measurements.
+
+`REFINE` is deliberately kept per story even though decomposition already wrote acceptance criteria. Because execution is sequential, the codebase has moved since the backlog was written — the BA re-reads the story against current `main` and confirms or amends the AC. How often that amendment is genuinely needed is one of the more interesting things this POC can measure.
+
+### Jira mapping
+
+Create these statuses in a **team-managed** Jira project (editable on the free tier):
+
+| Level | Machine state | Jira status | Agent |
+|---|---|---|---|
+| Epic | (drafting) | `To Do` | — |
+| Epic | INTAKE | `Ready for AI` + label `autosdlc` | — |
+| Epic | DECOMPOSE | `Decomposing` — *claims the epic* | BA |
+| Epic | BACKLOG_READY / DISPATCH | `In Progress` | — |
+| Epic | EPIC_DONE | `Done` | — |
+| Story | REFINE | `Refining` | BA |
+| Story | BUILD | `In Progress` | Dev |
+| Story | REVIEW | `In Review` | Reviewer |
+| Story | TEST / VERIFY | `In Test` | QA / orchestrator |
+| Story | DONE | `Done` | — |
+| Either | NEEDS_HUMAN | `Blocked` | — |
+
+Escalate to `NEEDS_HUMAN` on: rework attempts exhausted, an agent declaring itself blocked, a denied tool call it can't route around, or a non-zero exit the runner can't classify as retryable.
+
+---
+
+## Agent roster (`packages/agents`)
+
+Each agent is a `claude -p` invocation with a role prompt, a scoped tool set, and a permission mode. Tool scoping is the single most effective safety and quality lever — a reviewer that cannot write files cannot "fix" its way past a finding.
+
+| Agent | `--model` | `--permission-mode` | `--allowedTools` | Produces |
+|---|---|---|---|---|
+| **BA — decompose** | `opus` | `dontAsk` | `Read,Glob,Grep,Write` | `.autosdlc/backlog.json` |
+| **BA — refine** | `sonnet` | `dontAsk` | `Read,Glob,Grep,Write` | `.autosdlc/story.json` |
+| **Dev** | `sonnet` | `acceptEdits` | `Read,Edit,Write,Glob,Grep,Bash(git *),Bash(npm test*),Bash(npm run *)` | Commits on `auto/<KEY>`, PR |
+| **Reviewer** | `opus` | `dontAsk` | `Read,Glob,Grep,Bash(git diff *),Bash(git log *),Write` | `.autosdlc/review.json` |
+| **QA** | `sonnet` | `acceptEdits` | `Read,Edit,Write,Glob,Grep,Bash(npm test*),Bash(npx vitest*)` | `.autosdlc/test-report.json` |
+
+`--disallowedTools` always carries `WebFetch,WebSearch` for the Dev and QA agents unless a story explicitly needs them — an agent that reaches the internet mid-build is a reproducibility problem.
+
+**Model choice under a subscription is a rate-limit decision, not a cost decision.** Opus consumes allocation far faster than Sonnet. Default to Sonnet for Dev/BA-refine/QA and reserve Opus for decomposition and review — the two judgment-heavy, least-recoverable steps. Keep this a config table and A/B it; "is Sonnet good enough for the Dev role" is a genuinely useful finding.
+
+**Structured handoffs via file artifacts.** Agents write a JSON file into `.autosdlc/` (gitignored in the demo repo) and the orchestrator validates it with Zod. On a schema violation, one repair turn via `--resume` with the validation error; a second failure escalates. This is preferred over `--json-schema` because it composes with `stream-json` streaming and with session resume, but `--json-schema --output-format json` is worth benchmarking against it in M3 — if it proves reliable it removes the repair loop entirely.
+
+```ts
+// packages/agents/src/schemas.ts
+BacklogSchema = z.object({
+  stories: z.array(z.object({
+    ordinal: z.number(), title: z.string(), description: z.string(),
+    acceptanceCriteria: z.array(z.string()), testScenarios: z.array(z.string()),
+    dependsOn: z.array(z.number()),          // ordinals — orchestrator topologically sorts
+    size: z.enum(['S','M','L']), filesLikelyTouched: z.array(z.string()),
+  })).min(1).max(8),
+  outOfScope: z.array(z.string()),
+  assumptions: z.array(z.string()),
+  openQuestions: z.array(z.string()),        // non-empty ⇒ surfaced prominently in the UI
+})
+```
+
+`outOfScope` and `openQuestions` are mandatory because the most common decomposition failure is silent omission. Making the agent enumerate what it *didn't* plan is how you catch it before four agents build the wrong thing.
+
+**QA false positives.** Velox's own material notes AI test reports carry false positives needing manual verification before pushing to Jira. Model that: every QA finding carries `confidence` and `evidence` (the actual command and its output). Below-threshold findings surface in the UI as "unverified" rather than being posted to Jira as fact.
+
+**Context pack** (`context-pack.ts`) — the "common source of truth" layer, written as a `CLAUDE.md` into the worktree plus a role file passed via `--append-system-prompt-file`:
+- repo map (structure, entry points, test command) and the target repo's `CONVENTIONS.md`
+- the epic, the story, its siblings, and **what previous stories in this epic already changed** — critical for sequential execution
+- the last N closed tickets touching the same files, and test history for the affected area
+
+Note that without `--bare`, a `-p` session also loads the target repo's own `.claude/` and `.mcp.json`. For `demo-app` that's ours and desirable; if you later point AutoSDLC at an unfamiliar repo, audit those files first — a `-p` session shows no workspace-trust dialog.
+
+---
+
+## Governance: rate limits, not dollars
+
+This is the section that changes most under `claude -p`. Plan usage is a rolling five-hour window plus weekly caps, shared across Claude web, desktop, and Claude Code. The governor's job is to spend that pool deliberately and never wedge.
+
+**`packages/core/src/governor.ts`:**
+
+- **Serialize everything.** Exactly one `claude -p` subprocess at a time, globally. Sequential story execution already implies this; the governor enforces it as an invariant so a stray manual `pnpm run:story` can't run concurrently with the daemon.
+- **Rate-limit backpressure.** `system/api_retry` with `error: "rate_limit"` → emit `rate_limit.wait`, show it in the dashboard with the retry delay, and let the CLI's own backoff do the waiting. On repeated rate-limit retries within a step, pause epic dispatch entirely and surface "waiting for window reset" rather than burning retries.
+- **Hard-fail on auth errors.** `error: "authentication_failed"` or `billing_error` → abort immediately and escalate. These mean the login isn't what you think it is, and retrying makes it worse.
+- **Step budgets in turns and wall-clock, not dollars.** `--max-turns` per role, plus a per-step timeout. `estCostUsd` from the `result` message is recorded for *relative* comparison between agents and models — it's a client-side estimate and does not correspond to a bill under a subscription.
+- **Daily step quota.** A configurable ceiling on steps per day so an overnight loop can't consume your whole weekly allocation before you wake up.
+
+**Policy denylist**, enforced in the `PreToolUse` hook bridge:
+- any `git push` to `main`/`master`; any `--force`
+- `rm -rf`, `git reset --hard` outside the run worktree
+- `Write`/`Edit` outside `workspaces/<runId>/`
+- `gh pr merge` unless the orchestrator has recorded green tests for that run
+- any invocation containing `--bare` (belt and braces against accidental API billing)
+
+**Kill switch:** `POST /api/runs/:id/abort` sends **SIGINT** to the active subprocess and stops dispatch. SIGINT rather than SIGTERM so the turn ends cleanly and the session stays resumable.
+
+---
+
+## Jira integration (`packages/connectors/src/jira`)
+
+- **Auth:** Atlassian API token + account email, HTTP Basic. Base `https://<site>.atlassian.net/rest/api/3`.
+- **Ingest:** poll every 30s with the trigger JQL, plus a persisted `updated` cursor. Chosen over webhooks deliberately: no public tunnel, works offline, replayable, trivially testable. Claiming is by status transition, so the poller needs no lock of its own.
+- **Creating child stories:** `POST /rest/api/3/issue` with `fields.issuetype = {name:'Story'}` and `fields.parent = {key:'<EPIC-KEY>'}`. In team-managed projects the epic link *is* the `parent` field — the legacy "Epic Link" custom field does not apply. `POST /rest/api/3/issue/bulk` creates the backlog atomically.
+- **The ADF gotcha:** REST v3 descriptions and comments take **Atlassian Document Format**, not markdown or plain text. Budget real time for `adf.ts` — paragraphs, code blocks, bullet lists, panels. Sending a string where ADF is expected is the most common way this integration fails, often silently.
+- **Transitions:** you cannot PUT a status. `GET /issue/{key}/transitions` → match by name → `POST /issue/{key}/transitions`. Cache the map per project.
+- **Attachments:** `POST /issue/{key}/attachments` requires header `X-Atlassian-Token: no-check`.
+
+Wrap it behind a `TicketSource` interface so a fake in-memory implementation drives integration tests without touching Jira.
+
+---
+
+## Milestones
+
+### M0 — Foundations & auth
+`claude logout` / `claude login` with Max credentials only; verify with a bare-bones `claude -p "say hi" --output-format json` that the result carries a session and no auth error. Scaffold the pnpm workspace. `core`: config loader, SQLite schema + migrations, `EventBus` writing to JSONL and SQLite, logger. Seed `demo-app/` as its own git repo: a small Express + TypeScript REST API (expense tracker) with Vitest, passing tests, `README.md`, `CONVENTIONS.md`. Push to a private GitHub repo so PRs are real.
+**Done when:** `pnpm dev` starts an empty orchestrator, `pnpm test` is green in `demo-app`, and a manual `claude -p` runs on subscription auth with `ANTHROPIC_API_KEY` unset.
+
+### M1 — The runner ⭐
+`packages/runner`: spawn wrapper, NDJSON stream parser covering every message type, session-ID capture, SIGINT abort, exit-code classification, and the `scripts/hook.js` bridge with a `PreToolUse` deny path. Prove it in isolation with a throwaway prompt against `demo-app`.
+**Done when:** `pnpm runner:demo` streams a live agent run into the terminal as typed events, a `PreToolUse` policy denies a `git push origin main`, and Ctrl-C ends the turn cleanly with a resumable session ID.
+
+### M2 — Jira connector
+Jira client, ADF builder, transition resolver, issue creation with `parent`, poller with cursor and claim-by-transition. `scripts/seed-jira.ts` creates the statuses — including **`Ready for AI`** — and a sample epic. Smoke CLI: `pnpm jira:ping`, `pnpm jira:comment`, `pnpm jira:move`, `pnpm jira:child`.
+**Done when:** you drag a labelled epic into `Ready for AI` and within 30s the daemon logs the match, transitions it to `Decomposing`, and does not re-trigger on the next tick.
+
+### M3 — First agent, end to end ⭐
+Wire **only the Dev agent** against a hand-written story: story → git worktree → `claude -p` → commit on `auto/AUTO-2` → PR → Jira comment with the PR link → transition to `In Review`. Benchmark file-artifact handoff against `--json-schema` here and pick one.
+**Done when:** you move a story to `In Progress`, walk away, and come back to a PR. Spend real time watching the raw stream before building anything else — this is the observation you came for.
+
+### M4 — Story pipeline
+Add BA-refine, Reviewer, and QA with Zod-validated artifacts and the repair turn. Rework loop with `--resume`, `attempt` counting, `NEEDS_HUMAN` escalation, the full policy denylist, and the governor's serialization and rate-limit backpressure. Crash recovery: on boot, re-read Jira and resume any story in an agent-owned status.
+**Done when:** a one-line story goes from `To Do` to a merged PR with tests, unattended, and a deliberately impossible story lands in `Blocked` instead of looping.
+
+### M5 — Epic decomposition & sequencing
+BA-decompose agent and `BacklogSchema`. Bulk-create child stories under the epic. Topological sort on `dependsOn`. Sequential dispatch, each story branching from current `main`. Epic-level step quota. Skip-dependents logic when a story blocks.
+**Done when:** one epic in Jira produces a backlog, then a sequence of merged PRs, unattended — and the Jira epic panel shows the children progressing.
+
+### M6 — Dashboard
+Vite + React. Epic list with state, duration, and steps consumed. Epic detail: proposed backlog with dependency graph, per-story progress, live SSE feed. Story detail: collapsible tool calls with inputs and outputs, diff viewer, review findings, test report with confidence flags. Rate-limit wait banner. **Abort** at both levels.
+**Done when:** you can narrate a full epic run to a colleague from the screen alone.
+
+### M7 — Governance & demo polish
+Model routing table. Daily step quota. `scripts/reset-demo.ts` (reset demo-app to a known commit, delete branches, delete generated stories, reset the epic). `scripts/replay.ts` re-renders any past epic from JSONL. Metrics panel: stories per epic, success rate, rework rate, resumed-vs-cold rework quality, decomposition amendment rate, estimated cost per story, human interventions.
+**Done when:** you can run the demo cold, twice in a row, with no manual cleanup.
+
+### M8 — Optional extensions
+Atlassian Remote MCP Server (`https://mcp.atlassian.com/v1/mcp/authv2`) via `--mcp-config` so agents query Jira/Confluence directly. Confluence as a requirements source. Webhook ingest. Parallel story execution in separate worktrees. A second target repo to prove the target is pluggable.
+
+---
+
+## Verification
+
+**Per-milestone smoke tests**
+```bash
+claude -p "say hi" --output-format json | jq .        # M0 — subscription auth works
+pnpm runner:demo                                      # M1 — stream parsing + hook deny
+pnpm jira:ping && pnpm jira:child AUTO-1 "Test"       # M2 — auth + parent linkage
+pnpm run:story AUTO-2 --agent dev                     # M3 — single agent, single story
+pnpm run:story AUTO-2                                 # M4 — full story pipeline
+pnpm run:epic AUTO-1                                  # M5 — decompose + dispatch
+pnpm dev                                              # M6 — poller + API + dashboard
+```
+
+**Unit / integration tests** (Vitest)
+- `stream-parser.test.ts` — every NDJSON message type parses; a truncated final line doesn't crash; `parent_tool_use_id` correctly attributes subagent messages
+- `policy.test.ts` — every denylist rule denies; a legitimate push to a feature branch allows; `--bare` in argv throws before spawn
+- `adf.test.ts` — builder output matches Jira's schema per block type
+- `poller.test.ts` — matches only on label AND status; a claimed epic isn't re-matched next tick; a crashed run resumes from an agent-owned status
+- `epic-machine.test.ts` — topological sort, skip-dependents on block, resume-from-Jira
+- `story-machine.test.ts` — transitions, rework cap, `--resume` wiring, escalation paths
+- `governor.test.ts` — never two subprocesses at once; rate-limit retries pause dispatch; auth errors abort without retry
+- Orchestrator integration tests run against a **fake `TicketSource`** and a **fake runner** that replays a recorded NDJSON fixture — no Jira, no token spend.
+
+**End-to-end demo script** (the acceptance test for the whole build)
+1. `pnpm reset-demo`, then `pnpm dev`
+2. In Jira create an **Epic**: *"Add reporting to the expense API — summaries by category and month, CSV export, and a spending-limit warning"*. Label `autosdlc`, drag to **`Ready for AI`**.
+3. Watch the dashboard: BA decomposes into ~4 stories with dependencies → each story gets AC confirmed, a PR, review findings, a test report → epic lands in `Done`.
+4. Verify in GitHub: one PR per story, branches `auto/AUTO-*`, CI green, `main` never force-pushed.
+5. Verify in Jira: children under the epic, a comment at every stage, status history matching the event log.
+6. `pnpm replay <epicRunId>` reproduces the entire epic in the UI from JSONL alone.
+
+**Negative tests — the ones that matter for a POC**
+- Epic with contradictory requirements → `openQuestions` populated, epic `Blocked`, no code written.
+- Story B depends on A; force A to block → B skipped, independent story C still completes.
+- Instruct the Dev agent to push to `main` → `PreToolUse` denies, `tool.denied` appears in the feed.
+- Set `ANTHROPIC_API_KEY` in the environment → the spawn wrapper strips it; assert no API-billed request occurs.
+- Simulate a rate-limit `api_retry` in the fake runner → dispatch pauses, banner shows, no work is lost.
+- Abort mid-Dev-step → SIGINT, session ID retained, `--resume` continues the same turn.
+
+---
+
+## Open items to resolve during the build
+
+- **Rate-limit headroom.** Measure how many story runs fit in one five-hour window at M4, before building the epic layer on top. If a single story consumes an uncomfortable share, drop Opus from the Reviewer before adding more agents.
+- **`--json-schema` vs file artifacts.** Benchmark in M3 and commit to one.
+- **Jira statuses on the free tier** — team-managed projects allow custom statuses; confirm in M2 before writing the transition map.
+- **Epic → Story parent field** — verify `fields.parent` works for your project type; company-managed projects still use the "Epic Link" custom field.
+- **GitHub PR creation** — `gh` CLI (simpler, needs local auth) vs Octokit. Decide in M3; `gh` is fine for a POC.
+- **CI** — GitHub Actions on the demo repo gives a real green/red signal for VERIFY. If setup drags, the QA agent's local test run is an acceptable stand-in for v1.
+- **Anthropic's terms** — the Agent SDK docs note that offering claude.ai login or subscription rate limits to *third parties* in a product needs prior approval. An internal POC you run yourself is not that, but keep it internal.

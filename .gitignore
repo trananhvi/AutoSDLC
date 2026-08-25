@@ -1,0 +1,19 @@
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Runtime state — never commit
+data/
+workspaces/
+runtime/
+
+# Secrets
+.env
+.env.local
+
+# The agents' target repo is its own git repo
+demo-app/
+
+# OS
+Thumbs.db
+.DS_Store

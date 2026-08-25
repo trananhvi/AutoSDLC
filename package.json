@@ -1,0 +1,31 @@
+{
+  "name": "autosdlc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Velox-style agentic SDLC orchestrator — Jira epics in, reviewed and tested PRs out.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace @autosdlc/orchestrator",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "seed-jira": "tsx scripts/seed-jira.ts",
+    "reset-demo": "tsx scripts/reset-demo.ts",
+    "replay": "tsx scripts/replay.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.7.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  },
+  "dependencies": {
+    "zod": "^4.1.0"
+  }
+}
