@@ -349,6 +349,8 @@ This is the section that changes most under `claude -p`. Plan usage is a rolling
 - any merge unless the orchestrator has recorded green tests for that run (agents never merge; the orchestrator does, via the REST API)
 - any nested `claude --bare` (belt and braces against accidental API billing)
 
+**Server-side branch protection is live** on `trananhvi/expense-api`: force pushes and deletions on `main` are rejected by GitHub itself (`GH006`), verified by attempting one rather than trusting the API's response. This required making the repo public — branch protection is unavailable on private repos on the free plan — which is an acceptable trade for a throwaway demo target with no secrets, and makes the demo shareable.
+
 **Honest limitation:** Bash cannot be fully constrained by pattern-matching. `python -c "open('x','w')"`, a shell function, or an obfuscated path will get through. The rules above cover what an agent plausibly does by accident or by literal instruction, which is the realistic threat here. The defences that actually hold are the ones that do not depend on parsing: **tool scoping** (the Reviewer has no write tools at all), **a disposable worktree**, and **`main` protected server-side on GitHub**. Treat the denylist as a tripwire that tells you what an agent tried — not as a sandbox.
 
 **Kill switch:** `POST /api/runs/:id/abort` sends **SIGINT** to the active subprocess and stops dispatch. SIGINT rather than SIGTERM so the turn ends cleanly and the session stays resumable.
@@ -387,7 +389,9 @@ Also added `.gitattributes` (`* text=auto eol=lf`) to both repos — without it,
 
 **Repos:** the orchestrator lives at `github.com/trananhvi/AutoSDLC` (pushed). The agents' target lives separately at `github.com/trananhvi/expense-api` — a second repo on purpose, so agent-authored PRs never mix into the platform's own history and a bad run cannot touch the orchestrator.
 
-**Still outstanding:** creating and pushing `expense-api`, which M3 needs before it can open a real PR.
+**Target repo is live:** `github.com/trananhvi/expense-api` (public, so branch protection works on the free plan), `main` protected against force pushes and deletions.
+
+**Token note:** `GITHUB_TOKEN` is a classic PAT with `repo` + `workflow` scope, so it reaches every repository on the account rather than just this one. Accepted for the POC — it lives only in a gitignored `.env`, and `no-secrets.test.ts` guards against it being committed. Worth narrowing to a fine-grained token before anyone else runs this.
 
 ### M1 — Targets & the runner ⭐
 
