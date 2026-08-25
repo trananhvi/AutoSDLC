@@ -22,7 +22,20 @@ import {
   newId,
   ROOT_DIR,
 } from '@autosdlc/core';
+import {
+  enabledProjects,
+  projectKeyOf,
+} from '@autosdlc/core';
 import { runStep, usageOf } from '@autosdlc/runner';
+import {
+  JiraClient,
+  JiraTicketSource,
+  adf,
+  buildTriggerJql,
+  moveTo,
+  planStatuses,
+  projectStatuses,
+} from '@autosdlc/connectors';
 
 /** One line per event, so a live run reads as a narrative rather than a dump. */
 function summarize(type: string, payload: Record<string, unknown>): string {
@@ -229,10 +242,93 @@ const COMMANDS: Record<string, Command> = {
       if (result.status !== 'ok' && result.status !== 'aborted') process.exitCode = 1;
     },
   },
-  'jira:ping': { summary: 'Verify Jira auth and project reachability', milestone: 'M2' },
-  'jira:comment': { summary: 'Post an ADF comment: jira:comment <KEY> <text>', milestone: 'M2' },
-  'jira:move': { summary: 'Transition an issue: jira:move <KEY> <status>', milestone: 'M2' },
-  'jira:child': { summary: 'Create a child story: jira:child <EPIC-KEY> <title>', milestone: 'M2' },
+  'jira:ping': {
+    summary: 'Verify Jira auth, project reachability, and the status workflow',
+    run: async () => {
+      const config = loadConfig();
+      const registry = loadRegistry();
+      const client = new JiraClient(config.jira, { log });
+
+      const me = await client.myself();
+      console.log(`\n  account   ${me.displayName} <${me.emailAddress ?? '?'}>`);
+      console.log(`  site      ${config.jira.baseUrl}`);
+
+      for (const entry of enabledProjects(registry)) {
+        const project = await client.project(entry.jiraProject);
+        const statuses = await projectStatuses(client, entry.jiraProject);
+        const plan = planStatuses(statuses);
+
+        console.log(`\n  ${project.key}  ${project.name}  [${project.style ?? '?'}]`);
+        console.log(`    statuses   ${statuses.join(', ')}`);
+
+        if (plan.missing.length === 0) {
+          console.log(`    workflow   complete`);
+        } else {
+          console.log(`    MISSING    ${plan.missing.join(', ')}`);
+          for (const d of plan.degraded) {
+            console.log(`      ${d.state.padEnd(12)} wants "${d.wanted}", falling back to "${d.using}"`);
+          }
+        }
+      }
+
+      const jql = buildTriggerJql(registry, config.trigger);
+      console.log(`\n  trigger   ${jql}`);
+      const source = new JiraTicketSource(client);
+      const hits = await source.findTriggered(jql);
+      console.log(`  matching  ${hits.length} epic(s)${hits.length ? ': ' + hits.map((h) => h.key).join(', ') : ''}\n`);
+    },
+  },
+
+  'jira:comment': {
+    summary: 'Post an ADF comment: jira:comment <KEY> <text>',
+    run: async ([key, ...rest]) => {
+      if (!key || rest.length === 0) throw new Error('usage: npm run cli -- jira:comment <KEY> <text>');
+      const client = new JiraClient(loadConfig().jira, { log });
+      const body = adf.doc(
+        adf.panel('info', adf.p(adf.strong('AutoSDLC'), ' ', rest.join(' '))),
+        adf.p('Posted by ', adf.code('npm run cli -- jira:comment')),
+      );
+      await client.addComment(key, body);
+      log.info('comment posted', { key });
+    },
+  },
+
+  'jira:move': {
+    summary: 'Transition an issue: jira:move <KEY> <status>',
+    run: async ([key, ...rest]) => {
+      const target = rest.join(' ');
+      if (!key || !target) throw new Error('usage: npm run cli -- jira:move <KEY> <status>');
+      const client = new JiraClient(loadConfig().jira, { log });
+      const moved = await moveTo(client, key, target);
+      log.info(moved ? 'transitioned' : 'already in that status', { key, status: target });
+    },
+  },
+
+  'jira:child': {
+    summary: 'Create a child story: jira:child <EPIC-KEY> <title>',
+    run: async ([parentKey, ...rest]) => {
+      const title = rest.join(' ');
+      if (!parentKey || !title) throw new Error('usage: npm run cli -- jira:child <EPIC-KEY> <title>');
+
+      const projectKey = projectKeyOf(parentKey);
+      if (!projectKey) throw new Error(`Not an issue key: ${parentKey}`);
+
+      const source = new JiraTicketSource(new JiraClient(loadConfig().jira, { log }));
+      const [key] = await source.createChildren(parentKey, projectKey, [
+        {
+          summary: title,
+          description: adf.doc(
+            adf.p('Created by AutoSDLC as a connector smoke test.'),
+            adf.heading(3, 'Acceptance criteria'),
+            adf.bullets(['This story is linked to its parent epic', 'It can be deleted safely']),
+          ),
+          labels: ['autosdlc'],
+        },
+      ]);
+      log.info('child story created', { key, parent: parentKey });
+    },
+  },
+
   'seed-jira': { summary: 'Create project statuses and a sample epic', milestone: 'M2' },
   story: { summary: 'Run one story through the pipeline: story <KEY>', milestone: 'M3' },
   epic: { summary: 'Decompose and dispatch an epic: epic <KEY>', milestone: 'M5' },

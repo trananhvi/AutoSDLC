@@ -411,9 +411,27 @@ Also added `.gitattributes` (`* text=auto eol=lf`) to both repos — without it,
 
 **Observed costs** (estimates, subscription allocation not billing): a trivial Sonnet step runs $0.10–0.32; the same prompt on the default Opus was $0.088 for nine output tokens. Confirms the plan's model routing.
 
-### M2 — Jira connector
-Jira client, ADF builder, transition resolver, issue creation with `parent`, poller with cursor and claim-by-transition. `scripts/seed-jira.ts` creates the statuses — including **`Ready for AI`** — and a sample epic. Smoke CLI: `npm run cli -- jira:ping`, `npm run cli -- jira:comment`, `npm run cli -- jira:move`, `npm run cli -- jira:child`.
-**Done when:** you drag a labelled epic into `Ready for AI` and within 30s the daemon logs the match, transitions it to `Decomposing`, and does not re-trigger on the next tick.
+### M2 — Jira connector ✅ **DONE**
+`packages/connectors`: `adf.ts`, `client.ts`, `transitions.ts`, `ticket-source.ts` (with `FakeTicketSource`), `poller.ts`. CLI: `jira:ping`, `jira:comment`, `jira:move`, `jira:child`. The daemon now polls, claims, and comments.
+
+**Live site:** `trananhvi.atlassian.net`, project **`ASD`** (team-managed), created via API. Registry points `ASD → trananhvi/expense-api`.
+
+**Verified end to end:** an epic labelled `autosdlc` was detected, claimed by transition, recorded with `project_key`, and commented on — ADF confirmed rendering with a `panelType` panel plus `strong`/`code` marks, and a child Story confirmed carrying a real `parent` link.
+
+**Three bugs the live runs found:**
+
+1. **`isConfigured()` read env vars before `.env` was loaded**, so the daemon refused to start with a perfectly good `.env` on disk. Both it and `loadConfig` now share an idempotent `loadEnvFile()`.
+2. **The trigger JQL and the status plan disagreed.** The poller queried `status = "Ready for AI"` while `planStatuses` had resolved every other state to the `To Do` fallback. The daemon looked healthy and matched nothing — the worst kind of failure. `buildTriggerJql` now takes a per-project `StatusResolver`, and splits into per-project clauses when boards differ.
+3. Credentials were pasted into `.env.example` — which is tracked, in a public repo. Caught before the commit, but only by luck. `no-secrets.test.ts` now scans every tracked file for token patterns and asserts secret keys in `.env.example` stay empty.
+
+**Design notes:**
+- **`planStatuses` degrades rather than fails.** A board without `In Test` maps TEST onto `In Review` and reports what it merged, so the system runs on any board and tells you what it lost.
+- **Transition ids are always resolved at runtime** by matching `to.name`; they differ per project and per workflow. `moveTo` returns false when already in the target status, making resume idempotent.
+- **`FakeTicketSource` refuses JQL it cannot evaluate** rather than matching everything — a fake that silently over-matches makes green tests meaningless.
+
+**⚠ Outstanding — one manual step.** Jira team-managed workflows are not exposed by the REST workflow APIs (the workflow scheme returns empty). The five statuses were *created* via `POST /rest/api/3/statuses` but cannot be *wired into the workflow* except through the UI. Until that is done the system runs on fallbacks: trigger is `To Do`, and BUILD/DECOMPOSE/REFINE all share `In Progress`, so the board cannot show which agent holds a card.
+
+To finish: **Project settings → Issues → Workflow → Edit**, add `Ready for AI`, `Decomposing`, `Refining`, `In Test`, `Blocked`, allow transitions between all statuses, then re-run `npm run cli -- jira:ping` — it should print `workflow complete`.
 
 ### M3 — First agent, end to end ⭐
 Wire **only the Dev agent** against a hand-written story: story → git worktree → `claude -p` → commit on `auto/AUTO-2` → PR → Jira comment with the PR link → transition to `In Review`. Benchmark file-artifact handoff against `--json-schema` here and pick one.

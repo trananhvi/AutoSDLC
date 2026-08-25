@@ -61,9 +61,24 @@ export type Config = z.infer<typeof ConfigSchema>;
  * subscription via `claude -p`, and the runner strips that variable from the
  * child environment. Nothing in this system should know an API key exists.
  */
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+let envLoaded = false;
+
+/**
+ * Reads `.env` into `process.env`, once.
+ *
+ * Shared by `loadConfig` and `isConfigured` because they used to disagree:
+ * `isConfigured` inspected variables that only existed after `loadConfig` had
+ * run, so the daemon refused to start with a perfectly good `.env` on disk.
+ */
+export function loadEnvFile(): void {
+  if (envLoaded) return;
+  envLoaded = true;
   const envFile = resolve(ROOT_DIR, '.env');
   if (existsSync(envFile)) process.loadEnvFile(envFile);
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  loadEnvFile();
 
   const dataDir = resolve(ROOT_DIR, 'data');
 
@@ -112,7 +127,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return parsed.data;
 }
 
-/** Strips the unset-but-inherited case so `undefined` never becomes the string "undefined". */
+/** Whether Jira credentials are present. Loads `.env` first, or it would lie. */
 export function isConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  loadEnvFile();
   return Boolean(env.JIRA_BASE_URL && env.JIRA_EMAIL && env.JIRA_API_TOKEN);
 }
