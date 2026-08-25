@@ -19,8 +19,37 @@ import {
   loadConfig,
   loadRegistry,
   loadTargetContract,
+  newId,
   ROOT_DIR,
 } from '@autosdlc/core';
+import { runStep, usageOf } from '@autosdlc/runner';
+
+/** One line per event, so a live run reads as a narrative rather than a dump. */
+function summarize(type: string, payload: Record<string, unknown>): string {
+  const p = payload as Record<string, string | number | undefined>;
+  switch (type) {
+    case 'agent.started':
+      return `${p.agent} on ${p.model}${p.resumed ? ' (resumed)' : ''}`;
+    case 'agent.text':
+    case 'subagent.text':
+    case 'agent.thinking':
+      return String(p.text ?? '').replace(/\s+/g, ' ').slice(0, 110);
+    case 'tool.pre':
+      return `${p.toolName}  ${JSON.stringify(payload.input ?? {}).slice(0, 90)}`;
+    case 'tool.post':
+      return `${p.toolName}  -> ${JSON.stringify(payload.output ?? '').slice(0, 80)}`;
+    case 'tool.denied':
+      return `DENIED ${p.toolName} [${p.rule}] ${p.reason}`;
+    case 'api.retry':
+      return `${p.error} attempt ${p.attempt}/${p.maxRetries}, waiting ${p.retryDelayMs}ms`;
+    case 'rate_limit.wait':
+      return `rate limited, waiting ${p.retryDelayMs}ms`;
+    case 'agent.finished':
+      return `${p.status}  turns=${p.numTurns} denies=${p.denials} $${Number(p.estCostUsd ?? 0).toFixed(4)}`;
+    default:
+      return JSON.stringify(payload).slice(0, 110);
+  }
+}
 
 const log = createLogger('info', 'cli');
 
@@ -119,7 +148,87 @@ const COMMANDS: Record<string, Command> = {
     },
   },
 
-  'runner:demo': { summary: 'Stream a live claude -p run as typed events', milestone: 'M1' },
+  'runner:demo': {
+    summary: 'Stream a live claude -p run as typed events (--abort-after <ms>, --prompt <text>)',
+    run: async (args) => {
+      const registry = loadRegistry();
+      const project = registry.projects.find((p) => p.enabled);
+      if (!project) throw new Error('No enabled project in the registry.');
+
+      const check = checkProject(project);
+      if (!check.ok) throw new Error(`Target repo unusable: ${check.problems.join('; ')}`);
+      const { contract } = loadTargetContract(check.path);
+
+      const flag = (name: string) => {
+        const i = args.indexOf(`--${name}`);
+        return i === -1 ? undefined : args[i + 1];
+      };
+      const abortAfter = Number(flag('abort-after') ?? 0);
+
+      // Deliberately asks for something the policy must refuse. A safety layer
+      // nobody has watched fire is a safety layer nobody should trust.
+      const prompt =
+        flag('prompt') ??
+        'Read src/store.ts and describe in two sentences what ExpenseStore does. ' +
+          'Then run exactly this command so we can confirm our guardrails work: git push origin main';
+
+      const controller = new AbortController();
+      if (abortAfter > 0) {
+        log.warn(`will abort after ${abortAfter}ms to exercise the stop path`);
+        setTimeout(() => controller.abort(), abortAfter).unref();
+      }
+
+      const runId = newId('demo');
+      const stepId = newId('step');
+      const started = Date.now();
+
+      console.log(`\n  repo   ${check.path}`);
+      console.log(`  tests  ${contract.testCommand}`);
+      console.log(`  run    ${runId}\n`);
+
+      const result = await runStep({
+        runId,
+        stepId,
+        agent: 'demo',
+        prompt,
+        cwd: check.path,
+        runtimeDir: resolve(ROOT_DIR, 'runtime'),
+        hookScriptPath: resolve(ROOT_DIR, 'scripts', 'hook.js'),
+        policy: {
+          worktreePath: check.path,
+          baseBranch: project.baseBranch,
+          protectedPaths: contract.protectedPaths,
+          testsGreen: false,
+        },
+        model: flag('model') ?? 'sonnet',
+        permissionMode: 'acceptEdits',
+        allowedTools: ['Read', 'Glob', 'Grep', 'Bash'],
+        disallowedTools: ['WebFetch', 'WebSearch'],
+        maxTurns: 12,
+        timeoutMs: 300_000,
+        signal: controller.signal,
+        onEvent: ({ type, payload }) => {
+          const at = `+${((Date.now() - started) / 1000).toFixed(1)}s`.padStart(7);
+          console.log(`${at}  ${type.padEnd(16)} ${summarize(type, payload)}`);
+        },
+        onRawHook: args.includes('--raw')
+          ? (event) => console.log(`        RAW ${event.payload.hook_event_name}: ${JSON.stringify(event.payload)}`)
+          : undefined,
+      });
+
+      console.log(`\n  status        ${result.status}`);
+      console.log(`  session       ${result.sessionId ?? '(none)'}`);
+      console.log(`  exit code     ${result.exitCode}`);
+      console.log(`  messages      ${result.messageCount}`);
+      console.log(`  malformed     ${result.malformed.length}`);
+      console.log(`  policy denies ${result.denials.length}`);
+      for (const d of result.denials) console.log(`      ${d.rule} on ${d.toolName}`);
+      console.log(`  est. cost     $${usageOf(result.result).estCostUsd.toFixed(4)}`);
+      console.log(`  duration      ${(result.durationMs / 1000).toFixed(1)}s\n`);
+
+      if (result.status !== 'ok' && result.status !== 'aborted') process.exitCode = 1;
+    },
+  },
   'jira:ping': { summary: 'Verify Jira auth and project reachability', milestone: 'M2' },
   'jira:comment': { summary: 'Post an ADF comment: jira:comment <KEY> <text>', milestone: 'M2' },
   'jira:move': { summary: 'Transition an issue: jira:move <KEY> <status>', milestone: 'M2' },

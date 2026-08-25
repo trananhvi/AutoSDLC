@@ -343,11 +343,13 @@ This is the section that changes most under `claude -p`. Plan usage is a rolling
 - **Daily step quota.** A configurable ceiling on steps per day so an overnight loop can't consume your whole weekly allocation before you wake up.
 
 **Policy denylist**, enforced in the `PreToolUse` hook bridge:
-- any `git push` to `main`/`master`; any `--force`
-- `rm -rf`, `git reset --hard` outside the run worktree
-- `Write`/`Edit` outside `workspaces/<runId>/`
-- any merge of a pull request unless the orchestrator has recorded green tests for that run (agents never merge; the orchestrator does, via the REST API)
-- any invocation containing `--bare` (belt and braces against accidental API billing)
+- any `git push` to `main`/`master`, including refspec forms (`HEAD:main`, `+main`, `refs/heads/main`); any `--force` or `--force-with-lease`
+- `rm -rf` targeting anything outside the run worktree; any `git reset --hard`
+- any write outside the worktree, or to a repo-declared `protectedPath` — checked for `Write`/`Edit`/`MultiEdit`/`NotebookEdit` **and** for Bash redirects (`>`, `>>`), `tee`, `sed -i`, `mv`, `cp`, `truncate`, `dd of=`
+- any merge unless the orchestrator has recorded green tests for that run (agents never merge; the orchestrator does, via the REST API)
+- any nested `claude --bare` (belt and braces against accidental API billing)
+
+**Honest limitation:** Bash cannot be fully constrained by pattern-matching. `python -c "open('x','w')"`, a shell function, or an obfuscated path will get through. The rules above cover what an agent plausibly does by accident or by literal instruction, which is the realistic threat here. The defences that actually hold are the ones that do not depend on parsing: **tool scoping** (the Reviewer has no write tools at all), **a disposable worktree**, and **`main` protected server-side on GitHub**. Treat the denylist as a tripwire that tells you what an agent tried — not as a sandbox.
 
 **Kill switch:** `POST /api/runs/:id/abort` sends **SIGINT** to the active subprocess and stops dispatch. SIGINT rather than SIGTERM so the turn ends cleanly and the session stays resumable.
 
@@ -391,8 +393,23 @@ Also added `.gitattributes` (`* text=auto eol=lf`) to both repos — without it,
 
 **Part A — multi-project routing ✅ DONE.** Added ahead of the runner so nothing bakes in a single-target assumption: `projects.ts` (registry, `projectKeyOf`, `resolveProject`, `jqlProjectClause`, `checkProject`), `target.ts` (per-repo contract with Node defaults and an `explicit` flag), and schema **v2** adding `runs.project_key` — derived from the issue key in `createRun`, never passed in. `npm run cli -- projects` validates every registered repo. The v1→v2 migration was verified against the existing database rather than a fresh one. 31 tests pass.
 
-**Part B — the runner.** `packages/runner`: spawn wrapper, NDJSON stream parser covering every message type, session-ID capture, SIGINT abort, exit-code classification, and the `scripts/hook.js` bridge with a `PreToolUse` deny path. Prove it in isolation with a throwaway prompt against `demo-app`.
-**Done when:** `npm run cli -- runner:demo` streams a live agent run into the terminal as typed events, a `PreToolUse` policy denies a `git push origin main`, and Ctrl-C ends the turn cleanly with a resumable session ID.
+**Part B — the runner ✅ DONE.** `packages/runner`: `messages.ts` (wire types), `stream-parser.ts` (incremental NDJSON), `policy.ts` (the denylist), `claude-bin.ts`, `hook-server.ts` (ephemeral loopback policy endpoint), `settings.ts`, `spawn.ts`, `step.ts`. Plus `scripts/hook.js`, the dependency-free bridge Claude Code spawns per tool call.
+
+**Verified against live runs**, not just unit tests: stream parsed with zero malformed lines, session ID captured, a protected-path edit denied with the file left untouched, and abort mid-run returning `aborted` with a resumable session ID.
+
+**Two bugs the live runs found that tests alone would not have:**
+
+1. **The hook payload field is `tool_response`, not the documented `tool_output`.** PostToolUse output was silently empty — the failure mode of a wrong field name is nothing, not an error. Both are now accepted.
+2. **The policy had a hole wide enough to drive a shell through.** The first version checked write *tools* only. A live agent modified a protected file with `printf 'Test line.' >> CONVENTIONS.md` and sailed straight past it. Fixed by routing every write target — from `Write`/`Edit` *and* from Bash redirects, `tee`, `sed -i`, `mv`, `cp`, `dd of=` — through one `checkPathTarget`. **Any rule that exists for `Write` and not for `Bash` is not a rule.**
+
+**Design notes worth keeping:**
+- **The hook server is in-process and ephemeral**, bound to loopback for the life of one step, so the runner is self-contained and one step's policy context can never leak into another's.
+- **The bridge fails closed.** If the policy server is unreachable, `PreToolUse` denies. Failing open would silently disable every safety rule at exactly the moment we stop being able to observe anything.
+- **A hook stays silent on allow.** Returning `"allow"` would override the agent's own `--allowedTools` scoping and quietly widen what it can do.
+- **Windows has no POSIX signals**, so abort sends SIGTERM rather than SIGINT. Claude Code documents that a resumed session continues the turn an abrupt stop left unfinished, so the session stays usable; the turn just is not cleanly ended.
+- **Stream and hooks are complementary.** The NDJSON stream is what the agent *said*; the hook bridge is what it *did*. Reconstructing a run from either alone leaves a hole.
+
+**Observed costs** (estimates, subscription allocation not billing): a trivial Sonnet step runs $0.10–0.32; the same prompt on the default Opus was $0.088 for nine output tokens. Confirms the plan's model routing.
 
 ### M2 — Jira connector
 Jira client, ADF builder, transition resolver, issue creation with `parent`, poller with cursor and claim-by-transition. `scripts/seed-jira.ts` creates the statuses — including **`Ready for AI`** — and a sample epic. Smoke CLI: `npm run cli -- jira:ping`, `npm run cli -- jira:comment`, `npm run cli -- jira:move`, `npm run cli -- jira:child`.
