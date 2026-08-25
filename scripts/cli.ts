@@ -15,6 +15,7 @@ import {
   checkProject,
   createLogger,
   isConfigured,
+  Governor,
   jqlProjectClause,
   loadConfig,
   loadRegistry,
@@ -36,7 +37,7 @@ import {
   planStatuses,
   projectStatuses,
 } from '@autosdlc/connectors';
-import { runDevStory } from '@autosdlc/orchestrator/dev-story.ts';
+import { runStory } from '@autosdlc/orchestrator/story-machine.ts';
 
 /** One line per event, so a live run reads as a narrative rather than a dump. */
 function summarize(type: string, payload: Record<string, unknown>): string {
@@ -62,8 +63,15 @@ function summarize(type: string, payload: Record<string, unknown>): string {
       return `${p.status}  turns=${p.numTurns} denies=${p.denials} $${Number(p.estCostUsd ?? 0).toFixed(4)}`;
     case 'run.started':
       return `${p.issueKey} ${p.summary ?? ''}`;
+    case 'agent.verdict':
+      return `${p.agent}: ${p.verdict ?? (p.amended ? 'criteria amended' : 'criteria confirmed')}` +
+        `${p.blocking !== undefined ? `  blocking=${p.blocking}/${p.findings}` : ''}` +
+        `${p.passed !== undefined ? `  ${p.passed} passed, ${p.failed} failed, ${p.unverified} unverified` : ''}` +
+        `${p.openQuestions ? `  openQuestions=${p.openQuestions}` : ''}`;
     case 'run.finished':
-      return `PR ${p.prUrl}  tests=${p.testsGreen ? 'green' : 'FAILING'}  commits=${p.commits}`;
+      return `PR ${p.prUrl}  tests=${p.testsGreen ? 'green' : 'FAILING'}  review=${p.review}  qa=${p.qa}  commits=${p.commits}  rework=${p.reworkAttempts}`;
+    case 'output.invalid':
+      return `${p.agent} produced invalid output; asking for a repair`;
     case 'run.failed':
       return `BLOCKED ${p.reason}`;
     case 'jira.transition':
@@ -344,10 +352,12 @@ const COMMANDS: Record<string, Command> = {
 
   'seed-jira': { summary: 'Create project statuses and a sample epic', milestone: 'M2' },
   story: {
-    summary: 'Run one story: story <KEY> [--agent dev]',
+    summary: 'Run one story: story <KEY> [--stop-after REFINE|BUILD|REVIEW|TEST]',
     run: async (args) => {
       const issueKey = args[0];
-      if (!issueKey) throw new Error('usage: npm run cli -- story <KEY> [--agent dev]');
+      if (!issueKey) throw new Error('usage: npm run cli -- story <KEY> [--stop-after PHASE]');
+      const stopIndex = args.indexOf('--stop-after');
+      const stopAfter = stopIndex === -1 ? undefined : (args[stopIndex + 1] as 'BUILD');
 
       const config = loadConfig();
       const registry = loadRegistry();
@@ -371,8 +381,17 @@ const COMMANDS: Record<string, Command> = {
 
       const started = Date.now();
       try {
-        const result = await runDevStory(issueKey, {
-          config, registry, store, bus, source, log: log.child('story'), statusPlan,
+        const governor = new Governor({
+          store,
+          log: log.child('gov'),
+          maxStepsPerDay: config.governance.maxStepsPerDay,
+        });
+        const usage = governor.usage();
+        log.info('step quota', usage);
+
+        const result = await runStory(issueKey, {
+          config, registry, store, bus, source, governor, log: log.child('story'), statusPlan,
+          stopAfter,
           signal: controller.signal,
           onEvent: (type: string, payload: Record<string, unknown>) => {
             const at = `+${((Date.now() - started) / 1000).toFixed(1)}s`.padStart(8);

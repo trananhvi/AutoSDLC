@@ -112,6 +112,8 @@ export const EVENT_TYPES = [
   'agent.text',
   'agent.thinking',
   'agent.finished',
+  /** An agent's validated structured output, distinct from its process exit. */
+  'agent.verdict',
   'subagent.text',
   // tools
   'tool.pre',

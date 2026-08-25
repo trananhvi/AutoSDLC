@@ -458,7 +458,29 @@ To finish: **Project settings → Issues → Workflow → Edit**, add `Ready for
 - `commitAll` sweeps anything the agent left uncommitted, but **logs a warning when it has to** — an agent that does not commit is a prompt problem worth seeing, not something to paper over silently.
 - A retried run reuses an existing open PR rather than failing on a duplicate branch.
 
-### M4 — Story pipeline
+### M4 — Story pipeline ✅ **DONE**
+`story-machine.ts` runs REFINE → BUILD → REVIEW → TEST → VERIFY with the `--resume` rework loop, plus `Governor` (serialisation, rate-limit backpressure, daily quota), Zod-validated artifacts with a one-shot repair turn, and the four role prompts.
+
+**Verified live on ASD-5** ("Export expenses as CSV", chosen for its RFC 4180 escaping edge cases): 552s, $2.37, four agents, [PR #2](https://github.com/trananhvi/expense-api/pull/2), 24 tests green, Jira moved to Done unattended.
+
+**The Reviewer earned its keep.** Running Opus against Sonnet-written code produced two findings that a human reviewer would plausibly miss:
+
+1. *(minor)* The quoting predicate `/[",\n]/` omits a bare carriage return. It traced the reachability itself — `z.string().trim()` strips only leading and trailing whitespace, so a description containing an interior `\r` survives validation and is emitted unquoted, splitting the record for any parser treating lone CR as a separator. Correctly rated **minor, not blocking**, because the acceptance criteria named only comma, quote and newline.
+2. *(nit)* A test asserting only that the body *does not contain* `"expense not found"` — which would also pass on an empty body or a 500. Exactly the "test that cannot fail" the prompt asks reviewers to hunt for.
+
+It also verified behaviour rather than reading it, spinning up the app to exercise the endpoint. And it **approved** — which matters as much as the findings, since a reviewer that always finds something is as useless as one that never does.
+
+**The policy fired again, on a different agent.** The Reviewer attempted a `Write` into its own scratchpad directory outside the worktree; `fs.write-outside-worktree` denied it, and it adapted. Second independent confirmation that the layer works against real behaviour.
+
+**Design notes:**
+- **The PR opens after BUILD, not at the end.** Review and QA results land as comments on a PR a human can already read, and rework pushes further commits onto it. A run that blocks later still leaves reviewable evidence.
+- **The Governor serialises globally.** A stray manual `story` command cannot run concurrently with the daemon and double the burn rate. A rejected step does not wedge the queue behind it.
+- **QA left uncommitted work and the sweep fired**, logging a warning as designed. Worth watching: it happened on the very first full run.
+- **Extra tools leak in from the user's global `~/.claude` config** because `--bare` is (correctly) not used. The Reviewer tried a `PowerShell` tool that is not in its `allowedTools`; the call never completed. Tool scoping held, but this is worth confirming deliberately rather than inferring from an absent `tool.post`.
+
+**Cost breakdown per story:** BA-refine $0.32, Dev $0.34, Reviewer $1.21 (Opus), QA $0.49. The Reviewer is half the cost of a story — the clearest lever if runs need to get cheaper.
+
+### M4 (original scope, superseded)
 Add BA-refine, Reviewer, and QA with Zod-validated artifacts and the repair turn. Rework loop with `--resume`, `attempt` counting, `NEEDS_HUMAN` escalation, the full policy denylist, and the governor's serialization and rate-limit backpressure. Crash recovery: on boot, re-read Jira and resume any story in an agent-owned status.
 **Done when:** a one-line story goes from `To Do` to a merged PR with tests, unattended, and a deliberately impossible story lands in `Blocked` instead of looping.
 
