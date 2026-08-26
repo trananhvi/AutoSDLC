@@ -1,6 +1,6 @@
-import { resolve } from 'node:path';
 import {
   EventBus,
+  Governor,
   Store,
   createLogger,
   enabledProjects,
@@ -8,27 +8,29 @@ import {
   loadConfig,
   loadRegistry,
   resolveProject,
-  ROOT_DIR,
 } from '@autosdlc/core';
 import {
   JiraClient,
   JiraTicketSource,
   Poller,
-  adf,
+  buildTriggerJql,
   planStatuses,
   projectStatuses,
+  type StatusPlan,
 } from '@autosdlc/connectors';
+import { runEpic } from './epic-machine.ts';
+import { RunRegistry } from './run-registry.ts';
 import { startServer } from './server.ts';
 
 const log = createLogger((process.env.LOG_LEVEL as 'info') ?? 'info', 'main');
 
 /**
- * The daemon.
+ * The daemon: poll Jira, claim a triggered epic, and run it to completion.
  *
- * M0 brought up storage and the HTTP surface; M2 adds the poller and the claim
- * step. The epic and story machines land in M4 and M5 — for now a triggered
- * epic is claimed, recorded, and announced, which is exactly enough to prove
- * the trigger loop and its locking.
+ * One epic at a time. The Governor already serialises individual agent steps,
+ * but running two epics concurrently would interleave their steps into a single
+ * queue and make both crawl — with no throughput gain, since the rate limit is
+ * per-account.
  */
 async function main() {
   if (process.env.ANTHROPIC_API_KEY) {
@@ -48,14 +50,20 @@ async function main() {
 
   const store = new Store(config.paths.db);
   const bus = new EventBus(store, config.paths.events);
-  log.info('storage ready', { db: config.paths.db });
+  const runs = new RunRegistry(log.child('runs'));
+  const governor = new Governor({
+    store,
+    log: log.child('gov'),
+    maxStepsPerDay: config.governance.maxStepsPerDay,
+  });
+  log.info('storage ready', { db: config.paths.db, quota: governor.usage() });
 
   const client = new JiraClient(config.jira, { log: log.child('jira') });
   const source = new JiraTicketSource(client);
 
   // Fail loudly at startup if a board cannot express the workflow, rather than
   // at the first transition halfway through a run.
-  const plans = new Map<string, ReturnType<typeof planStatuses>>();
+  const plans = new Map<string, StatusPlan>();
   for (const project of enabledProjects(registry)) {
     const plan = planStatuses(await projectStatuses(client, project.jiraProject));
     plans.set(project.jiraProject, plan);
@@ -67,16 +75,18 @@ async function main() {
     }
   }
 
+  const statusFor = (projectKey: string) =>
+    plans.get(projectKey)?.map.INTAKE ?? config.trigger.status;
+
+  let busy = false;
+
   const poller = new Poller({
     source,
     registry,
     trigger: config.trigger,
-    // The trigger status must be the one this board actually has, or the query
-    // matches nothing and the daemon looks healthy while doing no work.
-    statusFor: (projectKey) => plans.get(projectKey)?.map.INTAKE ?? config.trigger.status,
+    statusFor,
     intervalMs: config.trigger.pollIntervalMs,
     log: log.child('poll'),
-    // A run already exists for this epic, so it is not fresh work.
     isClaimed: (key) => store.latestRunForIssue(key) !== null,
     onTriggered: async (ticket) => {
       const project = resolveProject(registry, ticket.key);
@@ -84,53 +94,59 @@ async function main() {
         log.warn('no registry entry for this project; ignoring', { key: ticket.key });
         return;
       }
+      if (busy) {
+        log.info('already running an epic; leaving this one for the next tick', { key: ticket.key });
+        return;
+      }
 
-      const run = store.createRun({
-        kind: 'epic',
-        issueKey: ticket.key,
-        title: ticket.summary,
-        state: 'INTAKE',
-      });
-      bus.emit({
-        runId: run.id,
-        type: 'run.started',
-        payload: { issueKey: ticket.key, summary: ticket.summary, project: project.jiraProject },
-      });
-
-      // Claiming by transition: the epic stops matching the trigger query, so
-      // the next tick cannot start it twice. The lock is visible in Jira.
-      const claimStatus = plans.get(project.jiraProject)!.map.DECOMPOSE;
-      await source.moveTo(ticket.key, claimStatus);
-      store.setRunState(run.id, 'DECOMPOSE');
-      bus.emit({
-        runId: run.id,
-        type: 'jira.transition',
-        payload: { key: ticket.key, to: claimStatus, reason: 'claimed' },
-      });
-
-      await source.comment(
-        ticket.key,
-        adf.doc(
-          adf.panel(
-            'info',
-            adf.p(adf.strong('AutoSDLC'), ' picked up this epic.'),
-            adf.p('Run ', adf.code(run.id)),
-          ),
-          adf.p('Decomposition into stories arrives in M5.'),
-        ),
-      );
-      bus.emit({ runId: run.id, type: 'jira.comment', payload: { key: ticket.key } });
-
-      log.info('epic claimed', { key: ticket.key, run: run.id, status: claimStatus });
+      busy = true;
+      let runId: string | undefined;
+      const controller = new AbortController();
+      try {
+        const result = await runEpic(ticket.key, {
+          config,
+          registry,
+          store,
+          bus,
+          source,
+          governor,
+          log: log.child(ticket.key),
+          statusPlan: plans.get(project.jiraProject)!,
+          signal: controller.signal,
+          // Registered as soon as the run exists so the dashboard can abort it.
+          onRunStarted: (id) => {
+            runId = id;
+            runs.register(id, ticket.key, 'epic', controller);
+          },
+        });
+        log.info('epic finished', { key: ticket.key, status: result.status });
+      } catch (err) {
+        log.error('epic threw', { key: ticket.key, err: err instanceof Error ? err.message : String(err) });
+      } finally {
+        if (runId) runs.finish(runId);
+        busy = false;
+      }
     },
   });
 
-  const server = startServer({ store, bus, log: log.child('http'), port: config.server.port });
+  const server = startServer({
+    store,
+    bus,
+    log: log.child('http'),
+    port: config.server.port,
+    registry,
+    governor,
+    runs,
+    triggerJql: buildTriggerJql(registry, config.trigger, statusFor),
+  });
+
   poller.start();
+  log.info('ready', { dashboard: `http://localhost:${config.server.port}` });
 
   const shutdown = (signal: string) => {
     log.info(`${signal} received, shutting down`);
     poller.stop();
+    for (const run of runs.list()) runs.abort(run.runId);
     server.close();
     store.close();
     process.exit(0);

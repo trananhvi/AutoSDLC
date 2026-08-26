@@ -547,7 +547,22 @@ ASD-6 -> Done
 BA-decompose agent and `BacklogSchema`. Bulk-create child stories under the epic. Topological sort on `dependsOn`. Sequential dispatch, each story branching from current `main`. Epic-level step quota. Skip-dependents logic when a story blocks.
 **Done when:** one epic in Jira produces a backlog, then a sequence of merged PRs, unattended — and the Jira epic panel shows the children progressing.
 
-### M6 — Dashboard
+### M6 — Dashboard ✅ **DONE**
+`packages/web` (React 19 + Vite, no UI framework), served by the orchestrator at `http://localhost:4319`. `npm run web:build` once, or `npm run web:dev` for hot reload on :5319 with `/api` proxied.
+
+**The daemon now actually runs epics.** Until M6 it polled and *claimed* but never dispatched — the trigger story in the plan was only half true. It now runs the full epic on trigger, one at a time (concurrent epics would interleave into one serialised step queue and make both crawl, with no throughput gain since the rate limit is per-account).
+
+**`RunRegistry` + `POST /api/runs/:id/abort`** make the kill switch real. A run started by a previous process reports `not running in this process` rather than offering a button that silently does nothing — an `AbortController` cannot survive a restart, and pretending otherwise is worse than saying so.
+
+**What the dashboard shows:** epics with their stories nested; per-step agent, model, status, verdict, tokens and duration; the live SSE feed defaulting to narrative events with tool calls behind a toggle; PR links; and an abort button on live runs. Denials, rate-limit waits and failures are colour-coded, so the interesting moments are visible without reading every line.
+
+**`anthropicApiKeyPresent` is shown in the header, deliberately.** It should always read `none`. If it ever reads `PRESENT`, something is billing an API key and the run should be stopped.
+
+**Verified** by `scripts/smoke-dashboard.mjs` — 13 checks covering bundle serving, SPA fallback, path traversal containment (the fallback must not become a way to read `.env`), abort semantics, and that the SSE stream opens with replayed history rather than only the tail.
+
+**Not verified:** the UI's visual rendering. The HTTP surface is tested; nobody has looked at the page.
+
+### M6 (original scope, superseded)
 Vite + React. Epic list with state, duration, and steps consumed. Epic detail: proposed backlog with dependency graph, per-story progress, live SSE feed. Story detail: collapsible tool calls with inputs and outputs, diff viewer, review findings, test report with confidence flags. Rate-limit wait banner. **Abort** at both levels.
 **Done when:** you can narrate a full epic run to a colleague from the screen alone.
 

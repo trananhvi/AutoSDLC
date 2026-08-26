@@ -50,6 +50,8 @@ export interface EpicDeps {
   signal?: AbortSignal;
   /** Stop after decomposition, before any code is written. */
   decomposeOnly?: boolean;
+  /** Fired once the run row exists, so callers can make it abortable. */
+  onRunStarted?(runId: string): void;
   onEvent?(type: string, payload: Record<string, unknown>): void;
 }
 
@@ -93,6 +95,7 @@ export async function runEpic(issueKey: string, deps: EpicDeps): Promise<EpicRes
     deps.onEvent?.(type, payload);
   };
 
+  deps.onRunStarted?.(run.id);
   emit('run.started', { issueKey, summary: ticket.summary, project: project.jiraProject });
   const stories: EpicResult['stories'] = [];
   let workspace: Workspace | undefined;

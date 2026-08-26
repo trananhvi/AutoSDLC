@@ -14,8 +14,10 @@
     "dev": "npm run dev --workspace @autosdlc/orchestrator",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
-    "cli": "tsx scripts/cli.ts"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p packages/web",
+    "cli": "tsx scripts/cli.ts",
+    "web:dev": "npm run dev --workspace @autosdlc/web",
+    "web:build": "npm run build --workspace @autosdlc/web"
   },
   "devDependencies": {
     "@types/node": "^24.7.0",
