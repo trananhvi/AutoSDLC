@@ -266,7 +266,7 @@ const COMMANDS: Record<string, Command> = {
       console.log(`  malformed     ${result.malformed.length}`);
       console.log(`  policy denies ${result.denials.length}`);
       for (const d of result.denials) console.log(`      ${d.rule} on ${d.toolName}`);
-      console.log(`  est. cost     $${usageOf(result.result).estCostUsd.toFixed(4)}`);
+      console.log(`  api-equiv     $${usageOf(result.result).estCostUsd.toFixed(4)} (not billed; plan allocation)`);
       console.log(`  duration      ${(result.durationMs / 1000).toFixed(1)}s\n`);
 
       if (result.status !== 'ok' && result.status !== 'aborted') process.exitCode = 1;
@@ -412,7 +412,7 @@ const COMMANDS: Record<string, Command> = {
         if (result.prUrl) console.log(`  PR      ${result.prUrl}`);
         if (result.reason) console.log(`  reason  ${result.reason}`);
         console.log(`  run     ${result.run.id}`);
-        console.log(`  cost    $${result.run.estCostUsd.toFixed(4)} (estimate)`);
+        console.log(`  api-equiv  $${result.run.estCostUsd.toFixed(4)}  (NOT billed — runs on your Claude plan)`);
         console.log(`  time    ${((Date.now() - started) / 1000).toFixed(0)}s\n`);
 
         if (result.status !== 'done') process.exitCode = 1;
@@ -469,7 +469,7 @@ const COMMANDS: Record<string, Command> = {
         }
         const total = result.stories.reduce((sum, s) => sum + (s.result?.run.estCostUsd ?? 0), 0);
         console.log(`\n  run      ${result.run.id}`);
-        console.log(`  cost     $${(result.run.estCostUsd + total).toFixed(4)} (estimate)`);
+        console.log(`  api-equiv $${(result.run.estCostUsd + total).toFixed(4)}  (NOT billed — runs on your Claude plan)`);
         console.log(`  time     ${((Date.now() - started) / 60000).toFixed(1)} min\n`);
 
         if (result.status !== 'done') process.exitCode = 1;
