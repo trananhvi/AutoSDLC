@@ -366,7 +366,6 @@ const COMMANDS: Record<string, Command> = {
     },
   },
 
-  'seed-jira': { summary: 'Create project statuses and a sample epic', milestone: 'M2' },
   story: {
     summary: 'Run one story: story <KEY> [--stop-after REFINE|BUILD|REVIEW|TEST]',
     run: async (args) => {
