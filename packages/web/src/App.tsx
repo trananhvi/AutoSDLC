@@ -3,12 +3,17 @@ import { useHealth, useRuns } from './api.ts';
 import { RunList } from './components/RunList.tsx';
 import { RunDetailView } from './components/RunDetail.tsx';
 import { Header } from './components/Header.tsx';
+import { Metrics } from './components/Metrics.tsx';
+
+type View = { kind: 'run'; runId: string } | { kind: 'metrics' } | { kind: 'none' };
 
 export function App() {
-  const [selected, setSelected] = useState<string | null>(null);
+  const [view, setView] = useState<View>({ kind: 'none' });
   const { data: health } = useHealth();
   const { data: runsData, error } = useRuns();
   const runs = runsData?.runs ?? [];
+  const selected = view.kind === 'run' ? view.runId : null;
+  const setSelected = (runId: string) => setView({ kind: 'run', runId });
 
   // Stories are shown nested under their epic, not as top-level rows.
   const topLevel = runs.filter((run) => run.parentRunId === null);
@@ -25,6 +30,12 @@ export function App() {
 
       <div className="layout">
         <aside>
+          <button
+            className={`nav-link ${view.kind === 'metrics' ? 'selected' : ''}`}
+            onClick={() => setView({ kind: 'metrics' })}
+          >
+            Metrics
+          </button>
           <RunList
             runs={topLevel}
             allRuns={runs}
@@ -33,7 +44,9 @@ export function App() {
           />
         </aside>
         <main>
-          {selected ? (
+          {view.kind === 'metrics' ? (
+            <Metrics />
+          ) : selected ? (
             <RunDetailView runId={selected} key={selected} />
           ) : (
             <Empty count={runs.length} trigger={health?.trigger ?? null} />

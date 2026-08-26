@@ -566,7 +566,32 @@ BA-decompose agent and `BacklogSchema`. Bulk-create child stories under the epic
 Vite + React. Epic list with state, duration, and steps consumed. Epic detail: proposed backlog with dependency graph, per-story progress, live SSE feed. Story detail: collapsible tool calls with inputs and outputs, diff viewer, review findings, test report with confidence flags. Rate-limit wait banner. **Abort** at both levels.
 **Done when:** you can narrate a full epic run to a colleague from the screen alone.
 
-### M7 — Governance & demo polish
+### M7 — Governance & demo polish ✅ **DONE**
+`core/metrics.ts` + `/api/metrics` + a dashboard panel + `npm run cli -- metrics`, and `reset-demo` with a mandatory dry run.
+
+**Building the metrics exposed a real bug, and it invalidated an M5 claim.** Quality figures all read zero despite runs that plainly had approvals and denials. `computeMetrics` read events via `eventsForRoot(epic.id)`, but `EventBus` resolves a run's root on its *first event* — and story runs were re-parented to their epic only after finishing. So every story event was filed under the story, never the epic. The M5 note that "one JSONL replays the whole feature" was **not true**.
+
+Fixed in two places: stories are now parented at creation (`runStory` takes `parentRunId`), and metrics derive roots from the **event log** rather than the runs table, so historical runs re-parented after the fact are still counted.
+
+**What five stories actually show** (small numbers — read them as direction, not fact):
+
+| | |
+|---|---|
+| Stories done | 5/7 · 71% success |
+| Avg per story | $1.45 api-equivalent |
+| **Rework rate** | **0%** — the review loop has still never fired |
+| **BA amended criteria** | **3 of 4 (75%)** |
+| Reviews | 3 approved, 0 requesting changes |
+| Policy denials | 3 — `fs.write-outside-worktree` ×2, `pr.merge.unverified` ×1 |
+| Spend share | reviewer 29%, dev 21%, ba-refine 18%, ba-decompose 15%, qa 16% |
+
+The **75% amendment rate is the most useful number here**. It says the backlog had genuinely drifted from the code by the time each story ran — which is the entire justification for keeping a per-story REFINE step that looked redundant when I proposed it. That was a guess at M4; it is now measured.
+
+**`reset-demo` dry-runs by default.** It is the one command that deletes a person's tickets and rewrites a protected branch, so it prints its plan and changes nothing unless given `--apply`. `--git` additionally rolls `main` back to the `autosdlc-baseline` tag, lifting branch protection and restoring it in a `finally` — leaving a repository unprotected after a failed reset would be far worse than a failed reset. It only ever touches issues carrying the trigger label and branches carrying the configured prefix.
+
+The dry run immediately caught two of its own bugs: duplicate branch entries (`git branch --list` marks a worktree-held branch with `+`, not just `*`) and a missing baseline tag. Which is what a dry run is for.
+
+### M7 (original scope, superseded)
 Model routing table. Daily step quota. `scripts/reset-demo.ts` (reset demo-app to a known commit, delete branches, delete generated stories, reset the epic). `scripts/replay.ts` re-renders any past epic from JSONL. Metrics panel: stories per epic, success rate, rework rate, resumed-vs-cold rework quality, decomposition amendment rate, estimated cost per story, human interventions.
 **Done when:** you can run the demo cold, twice in a row, with no manual cleanup.
 

@@ -30,6 +30,11 @@ export const ProjectSchema = z.object({
   enabled: z.boolean().default(true),
   /** Shown in the dashboard; the customer or team this repo belongs to. */
   label: z.string().optional(),
+  /**
+   * The commit `reset-demo --git` rolls `main` back to: the pre-agent state.
+   * Falls back to a tag named `autosdlc-baseline`.
+   */
+  demoBaseline: z.string().optional(),
 });
 
 export type Project = z.infer<typeof ProjectSchema>;

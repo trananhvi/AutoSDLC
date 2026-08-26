@@ -3,7 +3,8 @@
     "Which Jira project maps to which repository.",
     "The issue key carries the routing: LOGIN-14 goes to customer 1, BOOK-3 to customer 2.",
     "Copy this to autosdlc.projects.json and edit. That file is gitignored.",
-    "How to build and test each repo is the repo's own business: see autosdlc.target.json there."
+    "How to build and test each repo is the repo's own business: see autosdlc.target.json there.",
+    "demoBaseline: the commit `reset-demo --git` rolls main back to. Tag it in the target repo."
   ],
   "projects": [
     {
@@ -13,7 +14,8 @@
       "owner": "trananhvi",
       "repo": "expense-api",
       "baseBranch": "main",
-      "enabled": true
+      "enabled": true,
+      "demoBaseline": "autosdlc-baseline"
     },
     {
       "jiraProject": "LOGIN",

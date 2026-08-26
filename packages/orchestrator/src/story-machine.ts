@@ -61,6 +61,16 @@ export interface StoryDeps {
   log: Logger;
   statusPlan: StatusPlan;
   signal?: AbortSignal;
+  /**
+   * The epic this story belongs to, set at creation rather than afterwards.
+   *
+   * `EventBus` resolves a run's root once, on its first event. Parenting the
+   * story later meant every story event was filed under the story instead of
+   * the epic — so "one JSONL replays the whole feature" was not true, and
+   * epic-level metrics counted nothing.
+   */
+  parentRunId?: string;
+  ordinal?: number;
   /** Stop after this phase. `dev` reproduces the M3 behaviour. */
   stopAfter?: 'REFINE' | 'BUILD' | 'REVIEW' | 'TEST';
   onEvent?(type: string, payload: Record<string, unknown>): void;
@@ -95,7 +105,14 @@ export async function runStory(issueKey: string, deps: StoryDeps): Promise<Story
   const { contract } = loadTargetContract(repoPath);
   const ticket = await source.get(issueKey);
 
-  const run = store.createRun({ kind: 'story', issueKey, title: ticket.summary, state: 'REFINE' });
+  const run = store.createRun({
+    kind: 'story',
+    issueKey,
+    title: ticket.summary,
+    state: 'REFINE',
+    parentRunId: deps.parentRunId ?? null,
+    ordinal: deps.ordinal ?? null,
+  });
   const emit = (type: EventType, payload: Record<string, unknown> = {}, stepId?: string) => {
     bus.emit({ runId: run.id, stepId, type, payload });
     deps.onEvent?.(type, payload);

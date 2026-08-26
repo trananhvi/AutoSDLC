@@ -2,7 +2,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import type { EventBus, Governor, Logger, ProjectRegistry, Store } from '@autosdlc/core';
-import { ROOT_DIR, enabledProjects } from '@autosdlc/core';
+import { ROOT_DIR, computeMetrics, enabledProjects } from '@autosdlc/core';
 import type { RunRegistry } from './run-registry.ts';
 
 export interface ServerDeps {
@@ -68,6 +68,8 @@ function handleApi(req: IncomingMessage, res: ServerResponse, url: URL, deps: Se
       dashboardBuilt: existsSync(WEB_DIST),
     });
   }
+
+  if (url.pathname === '/api/metrics') return json(res, 200, computeMetrics(store));
 
   if (url.pathname === '/api/runs') {
     const kind = url.searchParams.get('kind');

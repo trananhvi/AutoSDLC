@@ -16,6 +16,7 @@ import {
   createLogger,
   isConfigured,
   Governor,
+  computeMetrics,
   jqlProjectClause,
   loadConfig,
   loadRegistry,
@@ -36,9 +37,11 @@ import {
   moveTo,
   planStatuses,
   projectStatuses,
+  type StatusPlan,
 } from '@autosdlc/connectors';
 import { runStory } from '@autosdlc/orchestrator/story-machine.ts';
 import { runEpic } from '@autosdlc/orchestrator/epic-machine.ts';
+import { executeReset, planReset } from '@autosdlc/orchestrator/reset-demo.ts';
 
 /** One line per event, so a live run reads as a narrative rather than a dump. */
 function summarize(type: string, payload: Record<string, unknown>): string {
@@ -487,7 +490,95 @@ const COMMANDS: Record<string, Command> = {
       }
     },
   },
-  'reset-demo': { summary: 'Reset demo-app, branches, and Jira to a clean slate', milestone: 'M7' },
+  metrics: {
+    summary: 'What the runs so far actually show',
+    run: () => {
+      const config = loadConfig();
+      const store = new Store(config.paths.db);
+      try {
+        const m = computeMetrics(store);
+        const pct = (v: number | null) => (v === null ? '—' : `${(v * 100).toFixed(0)}%`);
+        const usd = (v: number | null) => (v === null ? '—' : `$${v.toFixed(2)}`);
+        const mins = (v: number | null) => (v === null ? '—' : `${(v / 60000).toFixed(1)} min`);
+
+        console.log(`\n  EPICS      ${m.epics.done}/${m.epics.total} done  ·  success ${pct(m.epics.successRate)}`);
+        console.log(`             avg ${m.epics.avgStoriesPerEpic?.toFixed(1) ?? '—'} stories  ·  ${usd(m.epics.avgApiEquivUsd)}  ·  ${mins(m.epics.avgDurationMs)}`);
+
+        console.log(`\n  STORIES    ${m.stories.done}/${m.stories.total} done  ·  success ${pct(m.stories.successRate)}`);
+        console.log(`             avg ${usd(m.stories.avgApiEquivUsd)}  ·  ${mins(m.stories.avgDurationMs)}`);
+        console.log(`             rework ${m.stories.reworked} of ${m.stories.total} (${pct(m.stories.reworkRate)})`);
+
+        console.log(`\n  AGENTS`);
+        console.log(`    ${'role'.padEnd(14)}${'steps'.padStart(6)}${'ok'.padStart(5)}${'avg time'.padStart(11)}${'avg tokens'.padStart(12)}${'spend'.padStart(9)}${'share'.padStart(8)}`);
+        for (const a of m.agents) {
+          console.log(
+            `    ${a.agent.padEnd(14)}${String(a.steps).padStart(6)}${String(a.ok).padStart(5)}` +
+            `${(`${(a.avgDurationMs / 1000).toFixed(0)}s`).padStart(11)}${Math.round(a.avgTokens).toLocaleString().padStart(12)}` +
+            `${usd(a.totalApiEquivUsd).padStart(9)}${pct(a.shareOfSpend).padStart(8)}`,
+          );
+        }
+
+        console.log(`\n  QUALITY`);
+        console.log(`    BA amended criteria      ${m.quality.amendedRefinements}/${m.quality.refinements}  (${pct(m.quality.amendmentRate)})`);
+        console.log(`    Reviews approved         ${m.quality.reviewsApproved}  ·  changes requested ${m.quality.reviewsRequestingChanges}`);
+        console.log(`    Blocking findings        ${m.quality.blockingFindings}`);
+        console.log(`    QA pass / fail           ${m.quality.qaPassed} / ${m.quality.qaFailed}`);
+        console.log(`    QA unverified findings   ${m.quality.unverifiedFindings}`);
+
+        console.log(`\n  GOVERNANCE`);
+        console.log(`    Human interventions      ${m.governance.humanInterventions}`);
+        console.log(`    Policy denials           ${m.governance.totalDenials}`);
+        for (const [rule, count] of Object.entries(m.governance.denialsByRule)) {
+          console.log(`      ${rule.padEnd(30)} ${count}`);
+        }
+        console.log(`    Invalid-output repairs   ${m.governance.invalidOutputRepairs}`);
+        console.log(`    Rate-limit waits         ${m.governance.rateLimitWaits}`);
+
+        console.log(`\n  SPEND      ${usd(m.spend.totalApiEquivUsd)} api-equivalent  ·  ${m.spend.stepsLast24h} steps in 24h`);
+        console.log(`             ${m.spend.note}\n`);
+      } finally {
+        store.close();
+      }
+    },
+  },
+
+  'reset-demo': {
+    summary: 'Reset Jira, branches, and local state. --apply to execute, --git to roll back main',
+    run: async (args) => {
+      const apply = args.includes('--apply');
+      const resetGit = args.includes('--git');
+
+      const config = loadConfig();
+      const registry = loadRegistry();
+      const client = new JiraClient(config.jira, { log: log.child('jira') });
+      const source = new JiraTicketSource(client);
+
+      const statusPlans = new Map<string, StatusPlan>();
+      for (const project of enabledProjects(registry)) {
+        statusPlans.set(project.jiraProject, planStatuses(await projectStatuses(client, project.jiraProject)));
+      }
+
+      const options = { config, registry, source, statusPlans, log: log.child('reset'), resetGit, dryRun: !apply };
+      const plan = await planReset(options);
+
+      console.log(`\n  ${apply ? 'RESETTING' : 'DRY RUN — nothing will change'}\n`);
+      console.log(`  Delete stories        ${plan.deleteIssues.join(', ') || '(none)'}`);
+      console.log(`  Reset epics           ${plan.resetEpics.join(', ') || '(none)'}`);
+      console.log(`  Close pull requests   ${plan.closePullRequests.map((n) => `#${n}`).join(', ') || '(none)'}`);
+      console.log(`  Delete branches       ${plan.deleteBranches.join(', ') || '(none)'}`);
+      console.log(`  Remove worktrees      ${plan.removeWorktrees.length}`);
+      console.log(`  Roll back main        ${plan.gitRollback ? `${plan.gitRollback.from} -> ${plan.gitRollback.to}` : resetGit ? '(no baseline found)' : '(not requested; pass --git)'}`);
+      console.log(`  Clear local state     ${plan.clearLocalPaths.length} directories\n`);
+
+      if (!apply) {
+        console.log('  Re-run with --apply to execute.\n');
+        return;
+      }
+
+      await executeReset(options, plan);
+      log.info('reset complete');
+    },
+  },
 };
 
 function usage(): void {

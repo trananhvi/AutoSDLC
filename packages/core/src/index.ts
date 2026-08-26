@@ -7,3 +7,4 @@ export * from './target.ts';
 export * from './store.ts';
 export * from './events.ts';
 export * from './governor.ts';
+export * from './metrics.ts';

@@ -344,14 +344,13 @@ export async function runEpic(issueKey: string, deps: EpicDeps): Promise<EpicRes
 
       const result = await runStory(key, {
         config, registry, store, bus, source, governor, log: log.child(key), statusPlan,
+        // Parented at creation, so every story event files under this epic and
+        // one JSONL genuinely replays the whole feature.
+        parentRunId: run.id,
+        ordinal: story.ordinal,
         signal: deps.signal,
         onEvent: deps.onEvent,
       });
-
-      // Parent the story run to this epic so one JSONL replays the feature.
-      store.db
-        .prepare('UPDATE runs SET parent_run_id = ?, ordinal = ? WHERE id = ?')
-        .run(run.id, story.ordinal, result.run.id);
 
       stories.push({ key, title: story.title, result });
       if (result.status !== 'done') blockedOrdinals.add(story.ordinal);

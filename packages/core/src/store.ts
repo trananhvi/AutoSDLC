@@ -336,6 +336,21 @@ export class Store {
     return { id: Number(res.lastInsertRowid), runId, rootRunId, stepId, ts, type, payload };
   }
 
+  /**
+   * Every distinct root the event log actually uses.
+   *
+   * Derived from the events themselves rather than from the runs table: a run
+   * re-parented after its events were written is no longer a root, but its
+   * events still point at it, and inferring roots from `runs` silently loses
+   * them.
+   */
+  eventRootIds(): string[] {
+    const rows = this.db
+      .prepare('SELECT DISTINCT root_run_id AS id FROM events')
+      .all() as Array<{ id: string }>;
+    return rows.map((r) => r.id);
+  }
+
   eventsForRoot(rootRunId: string, afterId = 0, limit = 1000): AutoEvent[] {
     const rows = this.db
       .prepare('SELECT * FROM events WHERE root_run_id = ? AND id > ? ORDER BY id LIMIT ?')

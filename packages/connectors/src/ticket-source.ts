@@ -39,6 +39,8 @@ export interface TicketSource {
   createChildren(parentKey: string, projectKey: string, stories: NewChildStory[]): Promise<string[]>;
   addLabel(key: string, label: string): Promise<void>;
   removeLabel(key: string, label: string): Promise<void>;
+  /** Used only by reset-demo, and only on issues this system created. */
+  deleteIssue(key: string): Promise<void>;
 }
 
 export class JiraTicketSource implements TicketSource {
@@ -96,6 +98,10 @@ export class JiraTicketSource implements TicketSource {
 
   async removeLabel(key: string, label: string): Promise<void> {
     await this.client.setLabels(key, [], [label]);
+  }
+
+  async deleteIssue(key: string): Promise<void> {
+    await this.client.deleteIssue(key);
   }
 }
 
@@ -218,6 +224,10 @@ export class FakeTicketSource implements TicketSource {
   async removeLabel(key: string, label: string): Promise<void> {
     const ticket = await this.#mutable(key);
     ticket.labels = ticket.labels.filter((l) => l !== label);
+  }
+
+  async deleteIssue(key: string): Promise<void> {
+    if (!this.tickets.delete(key)) throw new Error(`No such ticket: ${key}`);
   }
 
   async #mutable(key: string): Promise<FakeTicket> {
