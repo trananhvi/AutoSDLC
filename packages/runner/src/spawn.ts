@@ -125,6 +125,30 @@ export function buildArgs(options: RunClaudeOptions): string[] {
  */
 const STOP_SIGNAL: NodeJS.Signals = process.platform === 'win32' ? 'SIGTERM' : 'SIGINT';
 const HARD_KILL_GRACE_MS = 10_000;
+/** After this, stop waiting for `close` and report the result we have. */
+const ABANDON_AFTER_KILL_MS = 30_000;
+
+/**
+ * Kills the whole process tree.
+ *
+ * `child.kill()` signals only the direct child. On Windows that is not enough:
+ * `claude.exe` spawns its own children, which inherit the stdio pipes and keep
+ * them open, so the `close` event never fires and the runner waits forever. A
+ * 15-minute step timeout once took 6.6 hours this way — the abort fired on
+ * schedule and the process simply outlived it.
+ */
+function killTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
+  if (process.platform === 'win32' && child.pid) {
+    // /T kills the tree, /F forces it. Windows has no graceful equivalent.
+    const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    killer.on('error', () => child.kill(signal));
+    return;
+  }
+  child.kill(signal);
+}
 
 export async function runClaude(options: RunClaudeOptions): Promise<RunnerResult> {
   const startedAt = Date.now();
@@ -171,12 +195,25 @@ export async function runClaude(options: RunClaudeOptions): Promise<RunnerResult
   });
 
   let hardKill: NodeJS.Timeout | undefined;
+  let abandon: NodeJS.Timeout | undefined;
+  let abandoned = false;
   const stop = (reason: 'user' | 'timeout') => {
     if (abortReason) return;
     abortReason = reason;
-    child.kill(STOP_SIGNAL);
-    hardKill = setTimeout(() => child.kill('SIGKILL'), HARD_KILL_GRACE_MS);
+    killTree(child, STOP_SIGNAL);
+
+    hardKill = setTimeout(() => killTree(child, 'SIGKILL'), HARD_KILL_GRACE_MS);
     hardKill.unref();
+
+    // Last resort. If the tree still will not die, stop waiting on it rather
+    // than letting one wedged step hold the whole pipeline open indefinitely.
+    abandon = setTimeout(() => {
+      abandoned = true;
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.emit('close', null, null);
+    }, ABANDON_AFTER_KILL_MS);
+    abandon.unref();
   };
 
   const onAbort = () => stop('user');
@@ -189,13 +226,15 @@ export async function runClaude(options: RunClaudeOptions): Promise<RunnerResult
   const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>(
     (resolveExit) => {
       child.on('error', (error) => resolveExit({ code: null, signal: null, error }));
-      child.on('close', (code, signal) => resolveExit({ code, signal }));
+      child.once('close', (code, signal) => resolveExit({ code, signal }));
     },
   );
 
   handle(parser.flush());
   if (timeout) clearTimeout(timeout);
   if (hardKill) clearTimeout(hardKill);
+  if (abandon) clearTimeout(abandon);
+  if (abandoned) stderr += '\n[runner] process tree would not exit; abandoned after kill.';
   options.signal?.removeEventListener('abort', onAbort);
 
   return {

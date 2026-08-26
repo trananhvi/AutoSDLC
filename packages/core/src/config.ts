@@ -42,6 +42,17 @@ const ConfigSchema = z.object({
     maxStepsPerDay: z.coerce.number().int().min(1).default(120),
     stepTimeoutMs: z.coerce.number().int().min(30_000).default(900_000),
     backlogReviewWindowMs: z.coerce.number().int().min(0).default(0),
+    /**
+     * Merge a story's PR once review approved, QA passed, and the orchestrator's
+     * own test run was green.
+     *
+     * Required for sequential dispatch to mean anything: the next story branches
+     * from `main`, so without merging it cannot see the work before it.
+     */
+    autoMerge: z
+      .union([z.boolean(), z.string()])
+      .transform((v) => (typeof v === 'boolean' ? v : !/^(0|false|no|off)$/i.test(v)))
+      .default(true),
   }),
   paths: z.object({
     data: z.string(),
@@ -106,6 +117,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       maxStepsPerDay: env.MAX_STEPS_PER_DAY,
       stepTimeoutMs: env.STEP_TIMEOUT_MS,
       backlogReviewWindowMs: env.BACKLOG_REVIEW_WINDOW_MS,
+      autoMerge: env.AUTO_MERGE,
     },
     paths: {
       data: dataDir,

@@ -381,6 +381,32 @@ export async function runStory(issueKey: string, deps: StoryDeps): Promise<Story
       return await blocked(`QA verdict is "fail": ${testReport.findings[0]?.description ?? 'see report'}`);
     }
 
+    // ── MERGE ───────────────────────────────────────────────────────────────
+    //
+    // Sequential dispatch is built on the promise that story N starts from the
+    // merged result of stories 1..N-1. Without this step that promise is a
+    // fiction: the next story branches from a `main` that never received this
+    // work. A live run proved it — the Developer on the next story found its
+    // dependency sitting unmerged on another branch and cherry-picked it.
+    //
+    // Everything the policy demands before a merge is now true: the review
+    // approved, QA passed, and the orchestrator ran the suite itself.
+    if (config.governance.autoMerge) {
+      try {
+        await github.mergePullRequest(prNumber!, 'squash');
+        emit('pr.merged', { number: prNumber, url: prUrl });
+        log.info('merged', { pr: prNumber, issueKey });
+      } catch (err) {
+        // A merge conflict is a real outcome, not a crash: the story is built
+        // and reviewed, it just cannot land unattended.
+        return await blocked(
+          `Could not merge PR #${prNumber}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    } else {
+      log.info('auto-merge disabled; leaving the PR open', { pr: prNumber });
+    }
+
     await source.moveTo(issueKey, statusPlan.map.DONE);
     emit('jira.transition', { key: issueKey, to: statusPlan.map.DONE });
     store.finishRun(run.id, 'done', 'DONE');

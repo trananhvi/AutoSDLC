@@ -175,6 +175,14 @@ export class Store {
     return this.getRun(id)!;
   }
 
+  /** Every run recorded for one issue, newest first. */
+  runsForIssue(issueKey: string, limit = 20): Run[] {
+    const rows = this.db
+      .prepare('SELECT * FROM runs WHERE issue_key = ? ORDER BY started_at DESC LIMIT ?')
+      .all(issueKey, limit) as RunRow[];
+    return rows.map(toRun);
+  }
+
   /** Every run for one customer's project, newest first. */
   runsForProject(projectKey: string, limit = 50): Run[] {
     const rows = this.db

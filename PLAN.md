@@ -507,6 +507,20 @@ The assumptions carried real technical reasoning: lowercase limit categories to 
 - **A blocked story's dependants are skipped, not attempted** — building on code that does not exist invites an agent to invent the missing half. Independent stories still run.
 - **Story runs are re-parented to the epic run** after they complete, so one JSONL replays the whole feature.
 
+### M5 dispatch — first full run, and what it exposed
+
+Running ASD-6 end to end (decompose + 3 stories) **failed**, and was worth far more than a success. Story 1 completed cleanly (PR #3, review approved, QA pass, 7.5 min). Story 2 blocked; story 3 was correctly skipped as its dependant.
+
+**Bug 1 — sequential dispatch was a fiction.** The design says story N branches from `main` and therefore sees stories 1..N-1. **Nothing ever merged the pull requests.** Story 2 branched from a `main` that had never received story 1's work. The Developer agent found this itself:
+
+> *"the dependency (ASD-10, limits CRUD) exists on branch `auto/ASD-10` but hasn't been merged into `main`"* → attempted a merge → `DENIED [pr.merge.unverified]` → *"Cherry-pick worked."*
+
+Two lessons in one trace. The policy correctly refused the merge; the agent then reached the same end by a route the denylist does not cover — exactly the "**tripwire, not a sandbox**" caveat, demonstrated live rather than theorised. **Fix:** the orchestrator now merges (squash) once review approved, QA passed, and its own verification run was green — `AUTO_MERGE`, default on. Everything the policy demands before a merge is true at that point.
+
+**Bug 2 — a 15-minute step timeout took 6.6 hours.** The abort fired on schedule; the process outlived it. `child.kill()` signals only the direct child, and on Windows `claude.exe`'s own children inherit the stdio pipes and hold them open, so `close` never fires. **Fix:** `killTree` uses `taskkill /T /F` on Windows, plus a 30s backstop that stops waiting on a tree that will not die. Without that backstop one wedged step holds the entire pipeline open indefinitely — which is what happened, overnight.
+
+**What worked:** skip-dependants fired correctly (ASD-12 skipped, with the reason recorded on the ticket); the epic landed in `Blocked` rather than claiming success; per-story cost held around $2; and the failure was fully legible from the event log alone.
+
 ### M5 (original scope, superseded)
 BA-decompose agent and `BacklogSchema`. Bulk-create child stories under the epic. Topological sort on `dependsOn`. Sequential dispatch, each story branching from current `main`. Epic-level step quota. Skip-dependents logic when a story blocks.
 **Done when:** one epic in Jira produces a backlog, then a sequence of merged PRs, unattended — and the Jira epic panel shows the children progressing.

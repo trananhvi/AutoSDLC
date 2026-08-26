@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
   Governor,
@@ -109,6 +109,26 @@ export async function runEpic(issueKey: string, deps: EpicDeps): Promise<EpicRes
   };
 
   try {
+    // ── resume, if this epic was already decomposed ─────────────────────────
+    //
+    // Re-decomposing would create a second set of child stories and pay for the
+    // most expensive step twice. This is the same path that recovers a daemon
+    // that died mid-dispatch.
+    const resumed = await findExistingBacklog(store, source, issueKey, run.id);
+    if (resumed) {
+      log.info('resuming from an existing backlog', {
+        stories: resumed.keys.length,
+        from: resumed.fromRunId,
+      });
+      emit('epic.decomposed', {
+        stories: resumed.ordered.length,
+        order: resumed.ordered.map((s) => s.ordinal),
+        resumedFrom: resumed.fromRunId,
+      });
+      store.addArtifact(run.id, 'backlog', resumed.path, null);
+      return await dispatch(resumed.backlog, resumed.ordered, resumed.keys);
+    }
+
     // ── DECOMPOSE ───────────────────────────────────────────────────────────
     store.setRunState(run.id, 'DECOMPOSE');
     await source.moveTo(issueKey, statusPlan.map.DECOMPOSE);
@@ -251,15 +271,30 @@ export async function runEpic(issueKey: string, deps: EpicDeps): Promise<EpicRes
       await sleep(config.governance.backlogReviewWindowMs, deps.signal);
     }
 
-    // ── DISPATCH ────────────────────────────────────────────────────────────
+    return await dispatch(backlog, ordered, created);
+  } catch (err) {
+    return await blocked(err instanceof Error ? err.message : String(err));
+  } finally {
+    // The decomposition worktree is throwaway; story worktrees are kept.
+    if (workspace) await safely(log, () => workspace!.remove());
+  }
+
+  /** Runs the backlog, one story at a time, in dependency order. */
+  async function dispatch(
+    backlog: Backlog,
+    ordered: BacklogStory[],
+    keys: string[],
+  ): Promise<EpicResult> {
+    const keysByOrdinal = new Map(ordered.map((s, i) => [s.ordinal, keys[i]!]));
+
     store.setRunState(run.id, 'DISPATCH');
-    await source.moveTo(issueKey, statusPlan.map.DISPATCH);
+    await safely(log, () => source.moveTo(issueKey, statusPlan.map.DISPATCH));
     emit('jira.transition', { key: issueKey, to: statusPlan.map.DISPATCH });
 
     const blockedOrdinals = new Set<number>();
 
     for (const [index, story] of ordered.entries()) {
-      const key = created[index]!;
+      const key = keys[index]!;
 
       // A blocked dependency means this story would build on code that does not
       // exist. Skip it rather than let an agent invent the missing half.
@@ -292,15 +327,24 @@ export async function runEpic(issueKey: string, deps: EpicDeps): Promise<EpicRes
 
       stories.push({ key, title: story.title, result });
       if (result.status !== 'done') blockedOrdinals.add(story.ordinal);
+
+      if (deps.signal?.aborted) {
+        log.warn('abort requested; stopping dispatch', { completedStories: stories.length });
+        break;
+      }
     }
 
-    // ── done ────────────────────────────────────────────────────────────────
     const completed = stories.filter((s) => s.result?.status === 'done').length;
     const allDone = completed === ordered.length;
 
     await safely(log, () => source.comment(issueKey, epicDoneComment(stories, run.id)));
-    await source.moveTo(issueKey, allDone ? statusPlan.map.EPIC_DONE : statusPlan.map.NEEDS_HUMAN);
-    emit('jira.transition', { key: issueKey, to: allDone ? statusPlan.map.EPIC_DONE : statusPlan.map.NEEDS_HUMAN });
+    await safely(log, () =>
+      source.moveTo(issueKey, allDone ? statusPlan.map.EPIC_DONE : statusPlan.map.NEEDS_HUMAN),
+    );
+    emit('jira.transition', {
+      key: issueKey,
+      to: allDone ? statusPlan.map.EPIC_DONE : statusPlan.map.NEEDS_HUMAN,
+    });
 
     store.finishRun(
       run.id,
@@ -317,12 +361,51 @@ export async function runEpic(issueKey: string, deps: EpicDeps): Promise<EpicRes
       backlog,
       stories,
     };
-  } catch (err) {
-    return await blocked(err instanceof Error ? err.message : String(err));
-  } finally {
-    // The decomposition worktree is throwaway; story worktrees are kept.
-    if (workspace) await safely(log, () => workspace!.remove());
   }
+}
+
+/**
+ * Finds a backlog a previous run already produced for this epic.
+ *
+ * Without this, re-running an epic decomposes it again — creating a duplicate
+ * set of child stories and paying twice for the most expensive step. It is also
+ * the path that recovers a daemon killed mid-dispatch.
+ *
+ * Requires the child count to match the backlog exactly. A mismatch means
+ * somebody edited the board, and guessing which story maps to which ordinal
+ * would dispatch work against the wrong ticket.
+ */
+async function findExistingBacklog(
+  store: Store,
+  source: TicketSource,
+  issueKey: string,
+  currentRunId: string,
+): Promise<{ backlog: Backlog; ordered: BacklogStory[]; keys: string[]; path: string; fromRunId: string } | null> {
+  for (const prior of store.runsForIssue(issueKey)) {
+    if (prior.id === currentRunId || prior.kind !== 'epic') continue;
+
+    const artifact = store.artifactsForRun(prior.id).find((a) => a.kind === 'backlog' && a.path);
+    if (!artifact?.path || !existsSync(artifact.path)) continue;
+
+    const parsed = ARTIFACTS.backlog.schema.safeParse(
+      JSON.parse(readFileSync(artifact.path, 'utf8')),
+    );
+    if (!parsed.success) continue;
+
+    const ordered = orderStories(parsed.data.stories);
+    // `children` returns creation order, which is the order they were created in.
+    const children = await source.children(issueKey);
+    if (children.length !== ordered.length) continue;
+
+    return {
+      backlog: parsed.data,
+      ordered,
+      keys: children.map((c) => c.key),
+      path: artifact.path,
+      fromRunId: prior.id,
+    };
+  }
+  return null;
 }
 
 // ── prompt & comments ────────────────────────────────────────────────────────
