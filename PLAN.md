@@ -521,6 +521,28 @@ Two lessons in one trace. The policy correctly refused the merge; the agent then
 
 **What worked:** skip-dependants fired correctly (ASD-12 skipped, with the reason recorded on the ticket); the epic landed in `Blocked` rather than claiming success; per-story cost held around $2; and the failure was fully legible from the event log alone.
 
+### M5 dispatch — verified ✅
+
+Re-running ASD-6 after the fixes: **epic complete, 17 min, 3/3 stories, all merged.**
+
+```
+resuming from an existing backlog {"stories":3}
+story already complete; skipping {"key":"ASD-10"}
+ASD-11  review=approve  qa=pass (36 tests)  → merged PR #4
+ASD-12  review=approve  qa=pass (43 tests)  → merged PR #5
+ASD-6 -> Done
+```
+
+`main` now carries all three stories and **43 tests pass** on the merged result. Crucially, ASD-11 found `limits.ts` already in `main` — no unmerged-dependency complaint, no cherry-pick. The merge gate closed the loop it was meant to close, and ASD-12 built on ASD-11's code the same way.
+
+**A third bug surfaced on the way**, and it would have made every retry impossible: `fatal: a branch named 'auto/ASD-11' already exists`. Git refuses to delete a branch checked out anywhere, and cleanup only removed a worktree at the *same path* — but a retry gets a fresh run id, hence a fresh path, so the failed attempt kept holding the branch forever. `createWorkspace` now finds whichever worktree holds the branch and removes that one first.
+
+**The process-tree kill was not exercised** — nothing hung this time. It remains reasoned-about rather than observed.
+
+**Systematic finding: QA left uncommitted work on all four stories run so far.** Not bad luck — its prompt never told it to commit, while the Dev prompt does. The sweep caught it every time and warned, which is exactly why the warning exists rather than a silent fix. The prompt now instructs QA to commit its tests with a `test:` message.
+
+**Measured, across 5 stories:** ~$2.0–2.4 api-equivalent per story, 8–9 min each. Reviewer approved every time and found real non-blocking issues each time; **zero rework loops have fired so far**, so that path is still unverified.
+
 ### M5 (original scope, superseded)
 BA-decompose agent and `BacklogSchema`. Bulk-create child stories under the epic. Topological sort on `dependsOn`. Sequential dispatch, each story branching from current `main`. Epic-level step quota. Skip-dependents logic when a story blocks.
 **Done when:** one epic in Jira produces a backlog, then a sequence of merged PRs, unattended — and the Jira epic panel shows the children progressing.

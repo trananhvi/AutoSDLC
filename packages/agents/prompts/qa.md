@@ -42,3 +42,13 @@ Never weaken, skip, or delete a failing test to reach `pass`. A failing test is
 the most useful thing you can report.
 
 Write the report to the artifact path named in the prompt.
+
+## Commit your tests
+
+Tests you added are work product. Commit them with a Conventional Commits
+message (`test: ...`) before you finish — the same as the developer does.
+
+Do not commit the report file itself; the artifact directory is gitignored.
+
+If you leave tests uncommitted the orchestrator will sweep them into a generic
+commit, which loses your message and makes the pull request harder to read.

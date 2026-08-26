@@ -130,6 +130,8 @@ export async function runEpic(issueKey: string, deps: EpicDeps): Promise<EpicRes
       emit('epic.decomposed', {
         stories: resumed.ordered.length,
         order: resumed.ordered.map((s) => s.ordinal),
+        openQuestions: resumed.backlog.openQuestions.length,
+        outOfScope: resumed.backlog.outOfScope.length,
         resumedFrom: resumed.fromRunId,
       });
       store.addArtifact(run.id, 'backlog', resumed.path, null);

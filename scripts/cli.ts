@@ -70,7 +70,11 @@ function summarize(type: string, payload: Record<string, unknown>): string {
         `${p.passed !== undefined ? `  ${p.passed} passed, ${p.failed} failed, ${p.unverified} unverified` : ''}` +
         `${p.openQuestions ? `  openQuestions=${p.openQuestions}` : ''}`;
     case 'run.finished':
-      return `PR ${p.prUrl}  tests=${p.testsGreen ? 'green' : 'FAILING'}  review=${p.review}  qa=${p.qa}  commits=${p.commits}  rework=${p.reworkAttempts}`;
+      // Epic and story runs finish with different payloads; rendering an epic
+      // with the story shape printed "tests=FAILING" on a successful epic.
+      return p.stories !== undefined
+        ? `epic complete: ${p.completed}/${p.stories} stories`
+        : `PR ${p.prUrl}  tests=${p.testsGreen ? 'green' : 'FAILING'}  review=${p.review}  qa=${p.qa}  commits=${p.commits}  rework=${p.reworkAttempts}`;
     case 'output.invalid':
       return `${p.agent} produced invalid output; asking for a repair`;
     case 'epic.decomposed':
