@@ -68,8 +68,12 @@ export async function createWorkspace(options: CreateWorkspaceOptions): Promise<
   mkdirSync(resolve(options.worktreeRoot, options.projectKey), { recursive: true });
   await git(repoPath, ['fetch', remote, baseBranch, '--quiet']);
 
-  // A retried run must not trip over its own leftovers.
+  // A retried run must not trip over its own leftovers. Order matters: a
+  // branch checked out in *another* worktree cannot be deleted, and a retry
+  // gets a fresh run id and therefore a fresh path — so clearing only this
+  // path leaves the previous attempt still holding the branch.
   await removeWorktreeIfPresent(repoPath, path);
+  await removeWorktreeForBranch(repoPath, branch);
   await deleteBranchIfPresent(repoPath, branch);
 
   const startPoint = `${remote}/${baseBranch}`;
@@ -104,6 +108,38 @@ async function removeWorktreeIfPresent(repoPath: string, path: string): Promise<
 
 async function deleteBranchIfPresent(repoPath: string, branch: string): Promise<void> {
   await git(repoPath, ['branch', '-D', branch]).catch(() => undefined);
+}
+
+/** Every registered worktree and the branch it has checked out, if any. */
+export async function listWorktrees(repoPath: string): Promise<Array<{ path: string; branch: string | null }>> {
+  const out = await git(repoPath, ['worktree', 'list', '--porcelain']).catch(() => '');
+  const worktrees: Array<{ path: string; branch: string | null }> = [];
+  let current: { path: string; branch: string | null } | null = null;
+
+  for (const line of out.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('worktree ')) {
+      if (current) worktrees.push(current);
+      current = { path: trimmed.slice('worktree '.length), branch: null };
+    } else if (trimmed.startsWith('branch ') && current) {
+      current.branch = trimmed.slice('branch '.length).replace(/^refs\/heads\//, '');
+    }
+  }
+  if (current) worktrees.push(current);
+  return worktrees;
+}
+
+/**
+ * Releases a branch held by an earlier attempt's worktree.
+ *
+ * Git refuses to delete a branch that is checked out anywhere, so a failed run
+ * leaves its branch permanently un-reusable until its worktree is removed. That
+ * turned a retry of one story into a hard failure.
+ */
+async function removeWorktreeForBranch(repoPath: string, branch: string): Promise<void> {
+  for (const worktree of await listWorktrees(repoPath)) {
+    if (worktree.branch === branch) await removeWorktreeIfPresent(repoPath, worktree.path);
+  }
 }
 
 export interface WorkStatus {
