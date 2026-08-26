@@ -463,7 +463,11 @@ const COMMANDS: Record<string, Command> = {
         console.log(`\n  epic     ${issueKey}  ${result.status}`);
         if (result.reason) console.log(`  reason   ${result.reason}`);
         for (const story of result.stories) {
-          const state = story.skipped ? 'skipped' : (story.result?.status ?? 'not run');
+          const state = story.alreadyDone
+            ? 'was done'
+            : story.skipped
+              ? 'skipped'
+              : (story.result?.status ?? 'not run');
           console.log(`    ${story.key.padEnd(8)} ${state.padEnd(8)} ${story.title}`);
           if (story.result?.prUrl) console.log(`             ${story.result.prUrl}`);
         }

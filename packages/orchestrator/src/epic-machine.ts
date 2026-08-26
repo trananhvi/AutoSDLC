@@ -58,7 +58,14 @@ export interface EpicResult {
   status: 'done' | 'blocked';
   reason?: string;
   backlog?: Backlog;
-  stories: Array<{ key: string; title: string; result: StoryResult | null; skipped?: string }>;
+  stories: Array<{
+    key: string;
+    title: string;
+    result: StoryResult | null;
+    skipped?: string;
+    /** Finished on an earlier run; counts as complete, not as skipped work. */
+    alreadyDone?: boolean;
+  }>;
 }
 
 /**
@@ -296,6 +303,22 @@ export async function runEpic(issueKey: string, deps: EpicDeps): Promise<EpicRes
     for (const [index, story] of ordered.entries()) {
       const key = keys[index]!;
 
+      // Already finished on a previous run. Re-dispatching would redo four
+      // agent steps for work that is merged, and is the obvious way for a
+      // resume to cost more than the original run.
+      const current = await source.get(key).catch(() => null);
+      if (current && current.status === statusPlan.map.DONE) {
+        log.info('story already complete; skipping', { key });
+        stories.push({
+          key,
+          title: story.title,
+          result: null,
+          alreadyDone: true,
+          skipped: 'Already completed on an earlier run.',
+        });
+        continue;
+      }
+
       // A blocked dependency means this story would build on code that does not
       // exist. Skip it rather than let an agent invent the missing half.
       const failedDeps = story.dependsOn.filter((d) => blockedOrdinals.has(d));
@@ -334,7 +357,7 @@ export async function runEpic(issueKey: string, deps: EpicDeps): Promise<EpicRes
       }
     }
 
-    const completed = stories.filter((s) => s.result?.status === 'done').length;
+    const completed = stories.filter((s) => s.alreadyDone || s.result?.status === 'done').length;
     const allDone = completed === ordered.length;
 
     await safely(log, () => source.comment(issueKey, epicDoneComment(stories, run.id)));
@@ -499,6 +522,7 @@ function epicDoneComment(stories: EpicResult['stories'], runId: string) {
     ),
     adf.bullets(
       stories.map((s) => {
+        if (s.alreadyDone) return `${s.key} — ${s.title} — already complete`;
         if (s.skipped) return `${s.key} — skipped: ${s.skipped}`;
         const status = s.result?.status === 'done' ? 'done' : `blocked: ${s.result?.reason ?? '?'}`;
         return `${s.key} — ${s.title} — ${status}`;
