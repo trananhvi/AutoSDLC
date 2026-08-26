@@ -6,8 +6,10 @@ decompose it, build each story, review it, test it, and merge it — unattended.
 Agents run on your **Claude subscription** via `claude -p`. No Anthropic API key
 is used anywhere, and the runner actively prevents one being used.
 
-See [PLAN.md](./PLAN.md) for the design and the record of what each milestone
-found.
+**[docs/DESIGN.md](./docs/DESIGN.md)** is the architecture: how the agent loop
+works, how Jira and GitHub connect, where every configuration lives, and what
+the dashboard is built from. [PLAN.md](./PLAN.md) is the milestone record — what
+each step set out to do and what it found.
 
 ---
 
